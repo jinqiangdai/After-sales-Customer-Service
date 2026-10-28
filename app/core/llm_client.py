@@ -41,10 +41,7 @@ class LLMClient:
         use_model: str | None = None,
         temperature: float = 0.1,
     ) -> str:
-        """结构化输出：要求模型返回纯 JSON 字符串（意图识别等场景用）。
-
-        工具层的 Function Calling 在 M3 开发工具集时接入。
-        """
+        """结构化输出：要求模型返回纯 JSON 字符串（意图识别等场景用）。"""
         resp = self._client.chat.completions.create(
             model=use_model or settings.llm_model,
             messages=messages,
@@ -52,6 +49,32 @@ class LLMClient:
             response_format={"type": "json_object"},
         )
         return resp.choices[0].message.content or "{}"
+
+    def chat_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+        tool_choice: str = "auto",
+        temperature: float = 0.1,
+    ) -> dict:
+        """Function Calling 调用（C-3 工具层用，技术选型第 3 节「意图与执行打通」）。
+
+        返回统一结构：{"content": 文本内容或 None, "tool_calls": [{"name", "arguments"}]}，
+        arguments 为 JSON 字符串，由调用方解析后传给 executor。
+        """
+        resp = self._client.chat.completions.create(
+            model=settings.llm_model,
+            messages=messages,
+            tools=tools,
+            tool_choice=tool_choice,
+            temperature=temperature,
+        )
+        msg = resp.choices[0].message
+        calls = [
+            {"name": c.function.name, "arguments": c.function.arguments or "{}"}
+            for c in (msg.tool_calls or [])
+        ]
+        return {"content": msg.content, "tool_calls": calls}
 
 
 # 全局单例：各模块统一复用
