@@ -51,3 +51,16 @@ def test_示例库与规则层互补():
     examples = json.loads(pathlib.Path("data/intent_examples.json").read_text(encoding="utf-8"))
     for e in examples["examples"]:
         assert matcher.match(e["text"]) is None, f"示例 {e['id']} 被规则层命中，违反互补原则：{e['text']}"
+
+
+def test_歧义表达放行到工具层():
+    """守护设计原则：语义模糊的表达 C2b 不猜，放行给 C-3 工具层。
+
+    样本来自 intent_examples.json 的 ambiguous_samples 分组（不进匹配池），
+    基于当前 bge-small-zh-v1.5 的行为实测挑出（相似度或 margin 不过线）。
+    注意：更换 Embedding 模型时需重新校准这些样本，本测试可能随之调整。
+    """
+    raw = json.loads(pathlib.Path("data/intent_examples.json").read_text(encoding="utf-8"))
+    for s in raw["ambiguous_samples"]:
+        r = layer.process("s-c2-amb", s["text"])
+        assert not r["matched"], f"歧义样本 {s['id']} 不应被 C2b 命中：{s['text']}"
