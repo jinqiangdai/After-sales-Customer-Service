@@ -6,3 +6,10 @@ uploads/
 chroma_data/
 *.db
 .DS_Store
+
+# 下载缓存与模型缓存（全部放 H 盘项目内，但不进仓库）
+.pip_cache/
+.models/
+
+# C2b 意图日志（含用户消息，不进仓库；作为 C2a 标注集种子保留在本地）
+data/logs/

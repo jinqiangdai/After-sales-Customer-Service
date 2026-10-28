@@ -6,6 +6,7 @@
 状态机规则（决策 3）：多轮流程中的确定性推进依赖 L1 会话状态——
 如退货流程中追问"运费谁出"，直接命中运费险规则分支，不起新意图。
 """
+from app.funnel.actions import NEXT_ACTIONS  # 意图 → 下一步动作（与上下文层共用）
 from app.memory.session_state import SessionState
 from app.rules.rule_matcher import RuleMatcher
 
@@ -22,14 +23,6 @@ FLOW_FOLLOWUPS: dict[str, list[dict]] = {
     ],
 }
 
-# 各意图的下一步动作（与 PRD 4.3 结构化输出衔接）
-NEXT_ACTIONS = {
-    "转人工": "转人工",
-    "查物流": "查询物流",
-    "退换货申请": "规则引擎判定退换货资格",
-    "质量投诉": "收集投诉要素",
-    "商品参数咨询": "查品类保修表",
-}
 
 
 class RuleLayer:

@@ -10,8 +10,8 @@ pydantic>=2.7
 pydantic-settings>=2.3
 
 # ---- 后续阶段按需启用（M3 开发到对应模块时取消注释）----
-# redis>=5.0                    # 四层记忆（Redis 走 Docker 部署）
+# redis>=5.0                    # 四层记忆（Redis 由 Memurai 提供服务，Python 客户端）
 # chromadb>=0.5                 # RAG 向量库（轴 D）
 # faiss-cpu>=1.8                # RAG 向量检索（备选）
-# sentence-transformers>=3.0    # BGE 本地 Embedding（轴 D / C2b）
+sentence-transformers>=3.0      # BGE 本地 Embedding（轴 D / C2b，已启用）
 # python-multipart>=0.0.9       # 图片上传（PRD 4.6 多模态）
