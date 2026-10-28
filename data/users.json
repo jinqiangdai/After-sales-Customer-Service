@@ -1,0 +1,35 @@
+[
+  {
+    "user_id": "u1001",
+    "name": "李娜",
+    "member_level": "钻石会员",
+    "registered_at": "2025-03-15",
+    "theme_preference": "深色",
+    "contact_preference": "文字沟通",
+    "credit_status": "信用良好",
+    "default_address": "上海市浦东新区世纪大道 100 号",
+    "pending_items": ["订单 202610080007 退货申请等待商家审核"]
+  },
+  {
+    "user_id": "u1002",
+    "name": "王强",
+    "member_level": "普通会员",
+    "registered_at": "2025-11-02",
+    "theme_preference": "浅色",
+    "contact_preference": "文字沟通",
+    "credit_status": "信用良好",
+    "default_address": "广东省深圳市南山区科技园路 8 号",
+    "pending_items": []
+  },
+  {
+    "user_id": "u1003",
+    "name": "赵敏",
+    "member_level": "新用户",
+    "registered_at": "2026-10-05",
+    "theme_preference": "默认",
+    "contact_preference": "电话优先",
+    "credit_status": "新用户",
+    "default_address": "北京市朝阳区望京街 12 号",
+    "pending_items": []
+  }
+]

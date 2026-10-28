@@ -1,0 +1,19 @@
+{
+  "meta": {
+    "version": "1.0",
+    "updated_at": "2026-10-28",
+    "note": "意图分派规则表（漏斗 C-1 规则层）：否定词排除 → 正则槽位提取 → 关键词匹配（优先级取最高）"
+  },
+  "negations": ["不要", "不是", "不用", "没有要", "不想"],
+  "rules": [
+    {"rule_id": "INT-001", "intent": "转人工", "keywords": ["转人工", "人工客服", "找真人", "真人服务", "人工服务"], "priority": 100},
+    {"rule_id": "INT-002", "intent": "查物流", "keywords": ["物流", "快递", "到哪", "发货", "运单", "还没到", "配送", "查询", "帮我查"], "priority": 90},
+    {"rule_id": "INT-003", "intent": "退换货申请", "keywords": ["退货", "退款", "换货", "不要了", "七天无理由", "退掉", "申请退"], "priority": 95},
+    {"rule_id": "INT-004", "intent": "质量投诉", "keywords": ["投诉", "坏的", "破损", "质量差", "不能用", "坏了", "瑕疵", "有问题"], "priority": 90},
+    {"rule_id": "INT-005", "intent": "商品参数咨询", "keywords": ["保修", "保修期", "参数", "规格", "尺寸", "材质", "功率", "容量"], "priority": 80}
+  ],
+  "patterns": [
+    {"pattern_id": "PAT-001", "name": "订单号", "regex": "(?<!\\d)\\d{12}(?!\\d)", "slot": "order_id"},
+    {"pattern_id": "PAT-002", "name": "运单号", "regex": "(SF|YT|JD)\\d{10,13}", "slot": "tracking_no"}
+  ]
+}

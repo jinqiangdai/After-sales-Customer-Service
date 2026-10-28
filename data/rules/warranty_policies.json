@@ -1,0 +1,72 @@
+{
+  "meta": {
+    "version": "1.0",
+    "updated_at": "2026-10-28",
+    "note": "品类保修政策表：『商品参数咨询』意图的查表规则数据源（WAR-*）"
+  },
+  "policies": [
+    {
+      "rule_id": "WAR-001",
+      "category": "电子产品",
+      "examples": ["手机", "平板电脑", "笔记本电脑"],
+      "whole_unit_months": 12,
+      "key_parts_months": 24,
+      "key_parts_note": "主要部件（主板、屏幕模组）24 个月；电池 12 个月",
+      "notes": "非人为损坏免费维修，需提供购买凭证；维修周期 15 个工作日"
+    },
+    {
+      "rule_id": "WAR-002",
+      "category": "大家电",
+      "examples": ["洗衣机", "空调", "冰箱", "电视"],
+      "whole_unit_months": 12,
+      "key_parts_months": 120,
+      "key_parts_note": "洗衣机电机 10 年、空调压缩机 6 年、冰箱压缩机 3 年",
+      "notes": "保修期内免费上门检测维修；移机、安装费用另计"
+    },
+    {
+      "rule_id": "WAR-003",
+      "category": "个护电器",
+      "examples": ["电吹风", "电动牙刷", "电热水壶", "剃须刀"],
+      "whole_unit_months": 12,
+      "key_parts_months": 12,
+      "key_parts_note": "整机与主要部件均为 12 个月",
+      "notes": "随机附赠配件（充电器、数据线）随主机保修；单独购买的配件保修 3 个月；进水、摔落损坏不在保修范围"
+    },
+    {
+      "rule_id": "WAR-004",
+      "category": "服装",
+      "examples": ["外套", "连衣裙", "针织衫"],
+      "whole_unit_months": 0,
+      "key_parts_months": 0,
+      "key_parts_note": "无保修概念",
+      "notes": "签收 7 天内质量问题可退换；尺码问题不属于质量问题；已洗护、修改的商品不支持退换"
+    },
+    {
+      "rule_id": "WAR-005",
+      "category": "鞋帽",
+      "examples": ["运动鞋", "皮鞋", "帽子"],
+      "whole_unit_months": 0,
+      "key_parts_months": 0,
+      "key_parts_note": "无保修概念",
+      "notes": "签收 7 天内质量问题可退换；穿着痕迹明显的不支持退换"
+    },
+    {
+      "rule_id": "WAR-006",
+      "category": "家居",
+      "examples": ["台灯", "收纳柜", "床品"],
+      "whole_unit_months": 6,
+      "key_parts_months": 6,
+      "key_parts_note": "整机 6 个月",
+      "notes": "定制类家居不支持退换；陶瓷、玻璃制品签收 24 小时内破损可赔付"
+    },
+    {
+      "rule_id": "WAR-007",
+      "category": "数码",
+      "examples": ["耳机", "蓝牙音箱", "充电宝"],
+      "whole_unit_months": 12,
+      "key_parts_months": 12,
+      "key_parts_note": "整机 12 个月",
+      "notes": "随机附赠配件随主机保修；单独购买配件保修 3 个月"
+    }
+  ]
+}

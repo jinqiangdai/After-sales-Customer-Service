@@ -1,0 +1,50 @@
+[
+  {
+    "case_id": "CASE-001",
+    "user_id": "u1001",
+    "type": "七天无理由退货",
+    "product": "雪纺连衣裙",
+    "happened_at": "2026-08-05 14:20:00",
+    "recorded_at": "2026-08-08 17:00:00",
+    "summary": "用户签收 2 天后因尺码问题申请七天无理由退货，商品完好、吊牌齐全，订单含运费险。",
+    "result": "退货成功，3 天完成退款，运费险赔付寄回运费。",
+    "duration_days": 3,
+    "success": true
+  },
+  {
+    "case_id": "CASE-002",
+    "user_id": "u1002",
+    "type": "质量问题换货",
+    "product": "负离子电吹风",
+    "happened_at": "2026-09-12 10:05:00",
+    "recorded_at": "2026-09-17 16:30:00",
+    "summary": "用户反馈电吹风使用中过热自动断电，上传视频举证，签收 9 天，在质量问题退换窗口内。",
+    "result": "商家检测确认质量问题，换新处理，往返运费商家承担。",
+    "duration_days": 5,
+    "success": true
+  },
+  {
+    "case_id": "CASE-003",
+    "user_id": "u1003",
+    "type": "物流催件",
+    "product": "智能台灯",
+    "happened_at": "2026-09-28 19:40:00",
+    "recorded_at": "2026-09-30 11:00:00",
+    "summary": "订单运输超过预计送达时间 2 天，用户多次催件，情绪较急。",
+    "result": "客服致电快递核实，加速派送，补偿 10 元无门槛优惠券，用户接受。",
+    "duration_days": 2,
+    "success": true
+  },
+  {
+    "case_id": "CASE-004",
+    "user_id": "u1001",
+    "type": "保修维修",
+    "product": "智能手机",
+    "happened_at": "2026-10-05 09:15:00",
+    "recorded_at": "2026-10-12 15:20:00",
+    "summary": "用户手机电池鼓包，购机 8 个月，在整机保修期内，非人为损坏。",
+    "result": "免费更换电池，7 天完成维修并寄回，运费平台承担。",
+    "duration_days": 7,
+    "success": true
+  }
+]

@@ -1,0 +1,34 @@
+{
+  "meta": {
+    "version": "1.0",
+    "updated_at": "2026-10-28",
+    "note": "运费险规则表：判定退货运费承担方与赔付方式"
+  },
+  "rules": [
+    {
+      "rule_id": "FRE-001",
+      "condition": "订单含运费险 且 七天无理由退货",
+      "result": "用户先垫付寄回运费，运费险按首重标准赔付至原支付账户"
+    },
+    {
+      "rule_id": "FRE-002",
+      "condition": "订单含运费险 且 质量问题退货",
+      "result": "退货运费由商家承担，运费险赔付用户垫付部分"
+    },
+    {
+      "rule_id": "FRE-003",
+      "condition": "订单不含运费险",
+      "result": "退货运费由用户自理"
+    },
+    {
+      "rule_id": "FRE-004",
+      "condition": "质量问题换货",
+      "result": "往返运费均由商家承担"
+    }
+  ],
+  "compensation_standard": {
+    "first_weight_limit_kg": 1,
+    "first_weight_amount_yuan": 12,
+    "note": "首重 1kg 以内赔付 12 元，超出部分用户自理；拒收件、未按流程申请的退货不赔付"
+  }
+}
