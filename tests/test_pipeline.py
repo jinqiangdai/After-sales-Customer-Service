@@ -1,0 +1,95 @@
+"""⑥ pipeline 端到端测试：三层串联 / 状态管理 / 转人工兜底 / 投诉升级。
+
+工具层路径用 mock LLM（测试策略 C）；规则层与上下文层为真实组件。
+"""
+import json
+
+import pytest
+
+from app.funnel import tool_layer
+from app.funnel.pipeline import FunnelPipeline
+
+
+@pytest.fixture
+def pl():
+    p = FunnelPipeline()
+    yield p
+    # 清理本测试产生的会话状态
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9"]:
+        p._sessions.clear(sid)
+
+
+def test_规则层命中_转人工(pl):
+    r = pl.process("p-t1", "我要转人工")
+    assert r["intent"] == "转人工" and r["reply"]["type"] == "handoff"
+    assert r["trace"]["rule"]["matched"] is True
+
+
+def test_规则层命中_查物流直接答(pl):
+    """规则优先的体现：订单号正则 + 关键词在规则层就完成分派与回复，零 LLM 调用。"""
+    r = pl.process("p-t2", "订单 202610200002 到哪了")
+    assert r["trace"]["rule"]["matched"] is True
+    assert r["reply"]["type"] == "logistics" and "转运中心" in r["reply"]["content"]
+    assert "tool" not in r["trace"]  # 没走到工具层
+
+
+def test_规则层命中_参数咨询查表(pl):
+    """品类词快查表：洗衣机 → 大家电 → 直接查 WAR-002，同样零 LLM。"""
+    r = pl.process("p-t3", "洗衣机保修几年")
+    assert r["trace"]["rule"]["matched"] is True
+    assert r["reply"]["type"] == "warranty" and "WAR-002" in r["reply"]["content"]
+
+
+def test_规则层命中_退货资格(pl):
+    r = pl.process("p-t4", "订单 202610180003 我要退货")
+    assert r["reply"]["type"] == "return_result" and "已受理" in r["reply"]["content"]
+
+
+def test_上下文层命中路径(pl):
+    r = pl.process("p-t5", "我的东西怎么还没动静")
+    assert r["trace"]["rule"]["matched"] is False
+    assert r["trace"]["context"]["matched"] is True
+    assert r["intent"] == "查物流"
+    assert "订单号" in r["reply"]["content"]  # 无槽位 → 引导提供订单号
+
+
+def test_状态机跨轮工作(pl):
+    """第一轮退货 → L1 写入意图；第二轮追问运费 → 状态机 SM-001 拦截。"""
+    pl.process("p-t6", "我想退货")
+    r = pl.process("p-t6", "退货的话运费谁出")
+    assert r["trace"]["rule"]["rule_id"] == "SM-001"
+
+
+def test_连续澄清转人工(monkeypatch, pl):
+    clarify = {"content": "请问您的订单号是多少？", "tool_calls": []}
+    monkeypatch.setattr(tool_layer.llm, "chat_tools", lambda *a, **k: clarify)
+    # 用歧义句（AMB-001/AMB-003）：穿透规则层与上下文层，真正到达工具层的澄清路径
+    r1 = pl.process("p-t7", "它怎么老是出状况")
+    assert r1["trace"]["state"]["streak"] == 1 and r1["reply"]["type"] == "text"
+    r2 = pl.process("p-t7", "感觉不太对劲")
+    assert r2["reply"]["type"] == "handoff" and r2["intent"] == "转人工"
+
+
+def test_工具层路径_mock(monkeypatch, pl):
+    monkeypatch.setattr(
+        tool_layer.llm,
+        "chat_tools",
+        lambda *a, **k: {"content": None, "tool_calls": [{"name": "query_warranty", "arguments": json.dumps({"category": "大家电"}, ensure_ascii=False)}]},
+    )
+    # 用歧义句（AMB-001）：规则层无关键词、上下文层放行，确保真正走到工具层
+    r = pl.process("p-t8", "它怎么老是出状况")
+    assert r["trace"]["tool"]["matched"] is True
+    assert r["reply"]["type"] == "warranty"
+
+
+def test_投诉升级检查(pl):
+    """订单 202610220009 issue.severity=严重 → 转人工 + 自动创建工单（PRD 4.5 条件 4）。"""
+    r = pl.process("p-t9", "订单 202610220009 收到就是坏的", user_id="u1002")
+    assert r["intent"] == "转人工" and r["reply"]["type"] == "handoff"
+    assert "工单已创建" in r["reply"]["content"]
+
+
+def test_严重度一般的不升级(pl):
+    """订单 202610100005 issue.severity=一般 → 走正常质量投诉路径，不升级。"""
+    r = pl.process("p-t9", "订单 202610100005 收到是坏的")
+    assert r["intent"] == "质量投诉" and r["reply"]["type"] == "text"

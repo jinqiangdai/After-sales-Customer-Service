@@ -1,0 +1,242 @@
+"""三层漏斗串联（pipeline，⑥ 串联）：把三层漏斗接成完整的端到端链路。
+
+处理流程：
+用户消息
+ → C-1 规则层（关键词/正则/状态机）── 命中 → 结构化分派
+ → C-2 上下文层（BGE 语义向量匹配）── 命中 → 结构化分派
+ → C-3 工具层（LLM + Function Calling）── 意图与执行一步打通
+ → 兜底：连续澄清达标转人工 / 质量投诉升级转人工（PRD 4.5）
+
+多轮状态管理（L1）：每轮 读状态 → 处理 → 回写状态（意图/槽位/历史/streak），
+set() 自带 TTL 刷新；会话超时（30 分钟无活动）由 Redis TTL 自然过期（PRD 4.4）。
+
+trace 输出：每层记录层名/是否命中/依据/置信度/耗时，
+供开发者调试模式的轨迹面板展示（技术选型轴 F，PRD 8 可追溯的可视化）。
+"""
+import time
+
+from app.config import settings
+from app.funnel.context_layer import ContextLayer
+from app.funnel.rule_layer import RuleLayer
+from app.funnel.tool_layer import HANDOFF_REPLY, ToolLayer, build_reply
+from app.memory.session_state import SessionState
+from app.tools.executors import apply_return, create_ticket, query_logistics, query_order, query_warranty
+
+# 会话历史保留条数（约 3 轮对话，与工具层 system 上下文一致）
+HISTORY_LIMIT = 6
+
+# 品类词 → 品类快查表（与保修政策规则表 WAR-* 对应）：
+# 规则层命中"商品参数咨询"且消息含品类词时，直接查表回答，零 LLM 成本；
+# 覆盖不到的品类表达由 C-3 工具层的 LLM 语义映射兜底。
+CATEGORY_KEYWORDS = [
+    ("大家电", ["洗衣机", "冰箱", "空调", "电视"]),
+    ("电子产品", ["手机", "平板", "电脑", "笔记本"]),
+    ("个护电器", ["电吹风", "电动牙刷", "剃须刀", "水壶", "卷发棒"]),
+    ("数码", ["耳机", "音箱", "充电宝", "数据线"]),
+    ("服装", ["衣服", "外套", "连衣裙", "裤子", "衬衫"]),
+    ("鞋帽", ["鞋子", "运动鞋", "帽子"]),
+    ("家居", ["台灯", "收纳", "床品", "窗帘"]),
+]
+
+
+def _init_state() -> dict:
+    """新会话的 L1 初始状态。"""
+    return {"intent": None, "slots": {}, "history": [], "low_conf_streak": 0}
+
+
+class FunnelPipeline:
+    """三层漏斗串联入口：/api/chat 与 CLI 调试都走这里。"""
+
+    def __init__(self) -> None:
+        # 各层共享的 L1 会话状态（Redis，重启不丢）
+        self._sessions = SessionState()
+        self._rule = RuleLayer()
+        self._context = ContextLayer()
+        self._tool = ToolLayer()
+
+    def process(self, session_id: str, text: str, user_id: str | None = None) -> dict:
+        """处理一条用户消息，返回 {reply, trace, intent}。"""
+        state = self._sessions.get(session_id) or _init_state()
+        trace: dict = {}
+
+        # ---- 1. C-1 规则层（含多轮状态机）----
+        t0 = time.perf_counter()
+        result = self._rule.process(session_id, text)
+        trace["rule"] = self._trace_entry(result, time.perf_counter() - t0)
+        if result["matched"]:
+            result = self._escalation_check(state, result, user_id)
+            # 升级转人工的结果自带 reply，不再被分派回复覆盖
+            if "reply" not in result:
+                result["reply"] = self._dispatch_reply(result, text)
+            return self._finish(session_id, state, text, result, trace)
+
+        # ---- 2. C-2 上下文层（语义向量匹配）----
+        t0 = time.perf_counter()
+        result = self._context.process(session_id, text)
+        trace["context"] = self._trace_entry(result, time.perf_counter() - t0)
+        if result["matched"]:
+            result = self._escalation_check(state, result, user_id)
+            # 升级转人工的结果自带 reply，不再被分派回复覆盖
+            if "reply" not in result:
+                result["reply"] = self._dispatch_reply(result, text)
+            return self._finish(session_id, state, text, result, trace)
+
+        # ---- 3. C-3 工具层（LLM + Function Calling）----
+        t0 = time.perf_counter()
+        result = self._tool.process(session_id, text, history=state["history"])
+        trace["tool"] = self._trace_entry(result, time.perf_counter() - t0)
+
+        # ---- 4. 兜底：连续澄清达标 → 转人工（PRD 4.5 条件 1）----
+        # 规则/上下文均未命中、LLM 只能澄清追问时计数；任何一层成功命中即清零
+        if result["rule_id"] == "TOOL-CLARIFY":
+            streak = state["low_conf_streak"] + 1
+            if streak >= settings.fallback_rounds:
+                result = self._handoff_with_ticket(
+                    user_id,
+                    reason="连续多轮未能确认用户意图",
+                    description=f"用户消息：{text}",
+                )
+                result["matched"], result["intent"] = True, "转人工"
+                # 转人工后清零 streak，人工接管后的新会话重新计数
+                state["low_conf_streak"] = 0
+            else:
+                state["low_conf_streak"] = streak
+
+        return self._finish(session_id, state, text, result, trace)
+
+    # ------------------------------------------------------------ 内部工具
+
+    def _trace_entry(self, result: dict, elapsed: float) -> dict:
+        """每层统一格式的 trace 条目（轨迹面板渲染数据）。"""
+        return {
+            "layer": result.get("layer"),
+            "matched": result.get("matched"),
+            "intent": result.get("intent"),
+            "rule_id": result.get("rule_id"),
+            "confidence": result.get("confidence"),
+            "cost_ms": round(elapsed * 1000, 2),
+        }
+
+    def _escalation_check(self, state: dict, result: dict, user_id: str | None) -> dict:
+        """投诉升级检查（PRD 4.5 条件 4）：质量投诉 + 订单严重问题 → 转人工 + 自动工单。
+
+        判定链：意图=质量投诉 → 槽位里有订单号 → 订单 issue.severity=严重
+        （如订单 202610220009 到货即损坏）→ 转人工优先处理并预填工单。
+        """
+        if result.get("intent") != "质量投诉":
+            return result
+        order_id = (result.get("slots") or {}).get("order_id") or state["slots"].get("order_id")
+        if not order_id:
+            return result
+
+        order = query_order(order_id)
+        if "error" in order or not order.get("issue") or order["issue"]["severity"] != "严重":
+            return result
+
+        desc = order["issue"]["description"]
+        content = (
+            f"非常抱歉给您带来不便。您反馈的问题：{desc}（严重问题），"
+            "已为您转接人工客服优先处理（预计等待 1 分钟）。"
+        )
+        ticket_id = None
+        if user_id:
+            # 工单预填：已收集的信息自动带入，避免用户重复描述（PRD 4.5）
+            ticket_id = create_ticket(user_id, "质量投诉", desc, order_id)["ticket_id"]
+            content += f"\n【工单已创建：{ticket_id}，已收集的信息将同步给人工客服】"
+
+        return {
+            "matched": True,
+            "layer": result["layer"],
+            "intent": "转人工",
+            "confidence": 1.0,
+            "rule_id": "ESCALATE-001",
+            "slots": result.get("slots") or {},
+            "next_action": "转人工",
+            "reply": {"type": "handoff", "content": content, "actions": []},
+            "escalated": True,
+            "ticket_id": ticket_id,
+        }
+
+    def _dispatch_reply(self, result: dict, text: str) -> dict:
+        """为规则层/上下文层的命中结果生成回复（工具层已自带 reply，不走这里）。
+
+        「规则优先」的落地：确定性意图直接调用对应 executor + 模板组装
+        （与工具层共用 build_reply），规则命中也拿到结构化回复、零 LLM 成本。
+        收集投诉要素 / 完整规则引擎判定等动作由后续模块替换本函数中的引导话术。
+        """
+        intent = result["intent"]
+        slots = result.get("slots") or {}
+
+        if intent == "转人工":
+            return HANDOFF_REPLY
+
+        if intent == "查物流":
+            if slots.get("order_id") or slots.get("tracking_no"):
+                data = query_logistics(order_id=slots.get("order_id"), tracking_no=slots.get("tracking_no"))
+                if "error" in data:
+                    return {"type": "text", "content": data["error"], "actions": []}
+                return build_reply("query_logistics", data)
+            return {"type": "text", "content": "请提供您的订单号或运单号，我帮您查询物流进度。", "actions": []}
+
+        if intent == "退换货申请":
+            if slots.get("order_id"):
+                data = apply_return(slots["order_id"], "七天无理由")
+                if "error" in data:
+                    return {"type": "text", "content": data["error"], "actions": []}
+                return build_reply("apply_return", data)
+            return {"type": "text", "content": "请提供您的订单号，我帮您查看退换货资格。", "actions": []}
+
+        if intent == "质量投诉":
+            return {"type": "text", "content": "非常抱歉给您带来不好的体验。请补充问题描述（可上传照片），我来为您登记。", "actions": []}
+
+        if intent == "商品参数咨询":
+            # 品类词快查表命中 → 直接查保修政策表（WAR-*）；未命中 → 引导选择品类
+            for category, words in CATEGORY_KEYWORDS:
+                if any(w in text for w in words):
+                    data = query_warranty(category)
+                    if "error" not in data:
+                        return build_reply("query_warranty", data)
+            return {"type": "text", "content": "请问您想了解哪个品类的参数或保修政策？（如：电子产品 / 大家电 / 个护电器 / 服装鞋帽）", "actions": []}
+
+        return {"type": "text", "content": "已收到您的问题，正在为您处理。", "actions": []}
+
+    def _handoff_with_ticket(self, user_id: str | None, reason: str, description: str) -> dict:
+        """通用转人工出口：话术 + 可选工单（streak 达标等场景复用）。"""
+        content = HANDOFF_REPLY["content"]
+        ticket_id = None
+        if user_id:
+            ticket_id = create_ticket(user_id, "其他", description, "")["ticket_id"]
+            content += f"\n【工单已创建：{ticket_id}】"
+        return {
+            "matched": True,
+            "layer": "pipeline",
+            "intent": "转人工",
+            "confidence": 1.0,
+            "rule_id": "TOOL-HANDOFF",
+            "slots": {},
+            "next_action": "转人工",
+            "reply": {"type": "handoff", "content": content, "actions": []},
+            "ticket_id": ticket_id,
+        }
+
+    def _finish(self, session_id: str, state: dict, text: str, result: dict, trace: dict) -> dict:
+        """回写 L1 状态并组装最终返回（reply + trace）。"""
+        # 意图更新：识别出新意图才覆盖（澄清追问时保留旧意图，状态机可继续工作）
+        if result.get("intent"):
+            state["intent"] = result["intent"]
+        # 槽位合并：规则层提取的订单号等与已有槽位并集
+        state["slots"].update(result.get("slots") or {})
+        # 非澄清路径命中 → streak 清零（澄清路径的累加已在 process 中处理）
+        if result.get("rule_id") != "TOOL-CLARIFY":
+            state["low_conf_streak"] = 0
+        # 历史追加：用户消息 + 助手回复，裁剪到 HISTORY_LIMIT
+        reply_text = result["reply"]["content"]
+        state["history"].append({"role": "user", "content": text})
+        state["history"].append({"role": "assistant", "content": reply_text})
+        state["history"] = state["history"][-HISTORY_LIMIT:]
+
+        # set() 写入自带 TTL 刷新（30 分钟无活动过期）
+        self._sessions.set(session_id, state)
+
+        trace["state"] = {"intent": state["intent"], "streak": state["low_conf_streak"]}
+        return {"reply": result["reply"], "trace": trace, "intent": state["intent"]}

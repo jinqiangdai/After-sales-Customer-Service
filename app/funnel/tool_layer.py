@@ -32,7 +32,7 @@ HANDOFF_REPLY = {
 }
 
 
-def _build_reply(name: str, data: dict) -> dict:
+def build_reply(name: str, data: dict) -> dict:
     """决策 3：按工具名把执行结果模板化组装成结构化回复 {type, content, actions}。
 
     物流 / 订单 / 退货 / 工单 / 保修各一个模板；模板文案与 PRD 6 的对话示例对齐。
@@ -170,7 +170,7 @@ class ToolLayer:
             "rule_id": f"TOOL-{name}",
             "slots": kwargs,
             "next_action": "已执行工具，回复用户",
-            "reply": _build_reply(name, data),
+            "reply": build_reply(name, data),
         }
 
     def _handoff(self, reason: str, session_id: str, text: str, detail: str) -> dict:
