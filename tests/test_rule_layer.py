@@ -59,3 +59,42 @@ def test_状态机确定性推进():
 def test_未命中放行到上下文层():
     r = layer.process("s-test-11", "今天天气不错")
     assert not r["matched"]
+
+
+def test_状态机_槽位填充纯订单号():
+    """A1：会话有意图、缺订单号，用户回复纯订单号 → 填槽继续原意图（不再问第二遍）。"""
+    layer._sessions.set("s-test-12", {"intent": "退换货申请", "slots": {}})
+    r = layer.process("s-test-12", "202610180003")
+    assert r["matched"] and r["rule_id"] == "SM-SLOT"
+    assert r["slots"].get("order_id") == "202610180003"
+    layer._sessions.clear("s-test-12")
+
+
+def test_状态机_审核时效追问():
+    """A2：流程内追问审核时效 → 从规则表 RET-004 取数（数据驱动，24 小时）。"""
+    layer._sessions.set("s-test-13", {"intent": "退换货申请", "slots": {"order_id": "202610180003"}})
+    r = layer.process("s-test-13", "什么时候审核")
+    assert r["rule_id"] == "SM-002" and "24 小时" in r["reply"]["content"]
+    layer._sessions.clear("s-test-13")
+
+
+def test_状态机_寄回时限追问():
+    layer._sessions.set("s-test-14", {"intent": "退换货申请", "slots": {}})
+    r = layer.process("s-test-14", "怎么寄回")
+    assert r["rule_id"] == "SM-003" and "7 天" in r["reply"]["content"]
+    layer._sessions.clear("s-test-14")
+
+
+def test_状态机_退款到账追问():
+    layer._sessions.set("s-test-15", {"intent": "退换货申请", "slots": {}})
+    r = layer.process("s-test-15", "退款什么时候到账")
+    assert r["rule_id"] == "SM-004" and "1-3 个工作日" in r["reply"]["content"]
+    layer._sessions.clear("s-test-15")
+
+
+def test_状态机_运费追问有订单号():
+    """SM-001 增强：有订单号时按订单运费险标志答 FRE-001/FRE-003，不再要订单号。"""
+    layer._sessions.set("s-test-16", {"intent": "退换货申请", "slots": {"order_id": "202610180003"}})
+    r = layer.process("s-test-16", "运费谁出")
+    assert r["rule_id"] == "SM-001" and "FRE-001" in r["reply"]["content"]
+    layer._sessions.clear("s-test-16")

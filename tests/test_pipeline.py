@@ -15,7 +15,7 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11"]:
         p._sessions.clear(sid)
 
 
@@ -93,3 +93,20 @@ def test_严重度一般的不升级(pl):
     """订单 202610100005 issue.severity=一般 → 走正常质量投诉路径，不升级。"""
     r = pl.process("p-t9", "订单 202610100005 收到是坏的")
     assert r["intent"] == "质量投诉" and r["reply"]["type"] == "text"
+
+
+def test_槽位填充后完成退货(pl):
+    """修复验证：客服要订单号 → 用户回复纯订单号 → 直接出退货结论，不再问第二遍。"""
+    r1 = pl.process("p-t10", "我想退货")
+    assert "订单号" in r1["reply"]["content"]  # 第一次要订单号（合理）
+    r2 = pl.process("p-t10", "202610180003")
+    assert r2["trace"]["rule"]["rule_id"] == "SM-SLOT"
+    assert r2["reply"]["type"] == "return_result" and "已受理" in r2["reply"]["content"]
+
+
+def test_审核时效追问端到端(pl):
+    """修复验证：退货流程中问"什么时候审核" → 秒答 24 小时，不再要订单号。"""
+    pl.process("p-t11", "订单 202610180003 我要退货")
+    r = pl.process("p-t11", "什么时候审核")
+    assert r["trace"]["rule"]["rule_id"] == "SM-002"
+    assert "24 小时" in r["reply"]["content"]

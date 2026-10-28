@@ -157,7 +157,7 @@ def apply_return(order_id: str, reason: str = "") -> dict:
         "window_days": window,
         "reason": reason,
         "freight_insurance": order["freight_insurance"],
-        "next_steps": ["商家将在 48 小时内审核", "审核通过后 7 天内寄出商品", "验货合格后 1-3 个工作日退款"],
+        "next_steps": ["商家将在 24 小时内审核", "审核通过后 7 天内寄出商品", "验货合格后 1-3 个工作日退款"],
     }
 
 

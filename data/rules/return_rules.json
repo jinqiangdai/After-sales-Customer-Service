@@ -31,7 +31,7 @@
   "return_process": {
     "rule_id": "RET-004",
     "name": "退货流程约束",
-    "audit_hours": 48,
+    "audit_hours": 24,
     "send_back_days": 7,
     "refund_days": "1-3 个工作日",
     "note": "审核通过后用户需在 7 天内寄出商品；验货合格后 1-3 个工作日退款"
