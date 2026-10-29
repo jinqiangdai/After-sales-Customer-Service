@@ -165,3 +165,24 @@ def test_开局报订单号_查详情并引导(pl):
     assert r["trace"]["rule"]["rule_id"] == "SM-SLOT"
     assert r["reply"]["type"] == "order" and "轻便运动鞋" in r["reply"]["content"]
     assert "请问您想" in r["reply"]["content"]
+
+
+def test_开局报单号_退货中订单引导审核(pl):
+    """根因 1 修复验证：退货中的订单不再机械引导"查询物流、申请退货"。"""
+    r = pl.process("p-t14", "202610080007")
+    assert "审核进度" in r["reply"]["content"]
+    assert "请问您想查询物流" not in r["reply"]["content"]
+
+
+def test_退货中订单再提退货_不重复申请(pl):
+    """根因 3 修复验证：订单已在退货流程中 → 提示无需重复申请，不再二次受理。"""
+    r = pl.process("p-t15", "订单 202610080007 我要退货")
+    assert "无需重复申请" in r["reply"]["content"]
+
+
+def test_历史槽位_反问不再要订单号(pl):
+    """根因 2 修复验证：反问句没提订单号 → 用历史槽位作答，不再要单号。"""
+    pl.process("p-t16", "订单 202610080007 到哪了")
+    r = pl.process("p-t16", "我都退货中了还查询什么物流")
+    assert "订单号" not in r["reply"]["content"]
+    assert "无需重复申请" in r["reply"]["content"]

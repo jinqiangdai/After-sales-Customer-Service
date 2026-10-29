@@ -67,7 +67,7 @@ class FunnelPipeline:
             result = self._escalation_check(state, result, user_id)
             # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
-                result["reply"] = self._dispatch_reply(result, text)
+                result["reply"] = self._dispatch_reply(result, text, state)
             return self._finalize(session_id, state, text, result, trace, user_id)
 
         # ---- 2. C-2 上下文层（语义向量匹配）----
@@ -78,7 +78,7 @@ class FunnelPipeline:
             result = self._escalation_check(state, result, user_id)
             # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
-                result["reply"] = self._dispatch_reply(result, text)
+                result["reply"] = self._dispatch_reply(result, text, state)
             return self._finalize(session_id, state, text, result, trace, user_id)
 
         # ---- 3. C-3 工具层（LLM + Function Calling）----
@@ -162,23 +162,32 @@ class FunnelPipeline:
             "ticket_id": ticket_id,
         }
 
-    def _dispatch_reply(self, result: dict, text: str) -> dict:
+    def _dispatch_reply(self, result: dict, text: str, state: dict) -> dict:
         """为规则层/上下文层的命中结果生成回复（工具层已自带 reply，不走这里）。
 
         「规则优先」的落地：确定性意图直接调用对应 executor + 模板组装
         （与工具层共用 build_reply），规则命中也拿到结构化回复、零 LLM 成本。
+        槽位合并：当前消息的槽位 + 会话历史槽位（修复"记得订单号却还要用户重发"）。
         收集投诉要素 / 完整规则引擎判定等动作由后续模块替换本函数中的引导话术。
         """
         intent = result["intent"]
-        slots = result.get("slots") or {}
+        # 历史槽位合并：本句话没提订单号时，用会话里已收集过的（Bug 1 修复）
+        slots = {**(state.get("slots") or {}), **(result.get("slots") or {})}
 
-        # 无意图纯订单号（SM-SLOT + intent=None）：直接查订单详情并引导下一步
+        # 无意图纯订单号（SM-SLOT + intent=None）：查订单详情 + 按状态定制引导
         if result.get("rule_id") == "SM-SLOT" and not intent:
             data = query_order(slots.get("order_id", ""))
             if "error" in data:
                 return {"type": "text", "content": data["error"], "actions": []}
             reply = build_reply("query_order", data)
-            reply["content"] += "\n请问您想查询物流、申请退货还是咨询其他问题？"
+            # 引导语按订单状态定制（根因 1 修复）：退货中的订单不再列"查询物流/申请退货"
+            rr = data.get("return_request")
+            if rr and rr.get("state") in ("待商家审核", "等待商家审核"):
+                reply["content"] += f"\n您的退货申请正在处理中，如需查询审核进度随时问我。"
+            elif data.get("status") == "已退款":
+                reply["content"] += "\n该订单已完成退款。"
+            else:
+                reply["content"] += "\n请问您想查询物流、申请退货还是咨询其他问题？"
             return reply
 
         if intent == "转人工":
@@ -200,6 +209,19 @@ class FunnelPipeline:
 
         if intent == "退换货申请":
             if slots.get("order_id"):
+                # 重复申请检查（根因 3 修复）：订单已在退货流程中 → 提示无需重复申请
+                order = query_order(slots["order_id"])
+                if "error" not in order:
+                    rr = order.get("return_request")
+                    if rr and rr.get("state") in ("待商家审核", "等待商家审核"):
+                        return {
+                            "type": "text",
+                            "content": (
+                                f"您的订单已在退货流程中（状态：{rr['state']}），无需重复申请。"
+                                "如需查询审核进度或运费政策，随时问我。"
+                            ),
+                            "actions": [],
+                        }
                 data = apply_return(slots["order_id"], "七天无理由")
                 if "error" in data:
                     return {"type": "text", "content": data["error"], "actions": []}
