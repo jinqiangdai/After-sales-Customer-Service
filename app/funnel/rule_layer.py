@@ -72,40 +72,61 @@ class RuleLayer:
         self._sessions = SessionState()
 
     def process(self, session_id: str, text: str) -> dict:
-        """处理一条消息，返回统一漏斗结果结构。"""
-        state = self._sessions.get(session_id)
-        if state and state.get("intent"):
-            # ---- 0. 槽位填充（A1）：纯订单号消息接住并继续原意图 ----
-            if (
-                state["intent"] in SLOT_ORDER_INTENTS
-                and not state["slots"].get("order_id")
-                and self._matcher.is_bare_order_id(text)
-            ):
-                return {
-                    "matched": True,
-                    "layer": "rule",
-                    "intent": state["intent"],
-                    "confidence": 1.0,
-                    "rule_id": "SM-SLOT",
-                    "slots": self._matcher.extract_slots(text),
-                    "next_action": NEXT_ACTIONS[state["intent"]],
-                }
+        """处理一条消息，返回统一漏斗结果结构。
 
+        状态机处理顺序（优先级从高到低）：
+        1. 流程追问（A2）：流程内追问词优先（如"运费谁出"必须优先于"退货"关键词，
+           否则会被判成新意图而丢掉流程上下文）；
+        2. 意图关键词匹配：允许话题切换（退货流程中问"到哪了"应切到查物流）；
+        3. 槽位填充（A1）：无关键词命中但消息**包含**订单号（不限纯数字、
+           带前缀如"订单号是 xxx"也可）→ 填槽/覆盖槽位，继续原意图；
+        无会话意图时：常规匹配失败但消息含订单号 → 直接查订单详情并引导下一步。
+        """
+        state = self._sessions.get(session_id)
+        # 消息里提取的槽位（订单号/运单号），供追问取数与槽位填充使用
+        slots_in_text = self._matcher.extract_slots(text)
+
+        if state and state.get("intent"):
             # ---- 1. 流程追问（A2）：数据驱动的确定性回答 ----
             for rule in FLOW_FOLLOWUPS.get(state["intent"], []):
                 if any(k in text for k in rule["keywords"]):
+                    # 追问时消息里若带了订单号，并入状态视图（如"订单 xxx 运费谁出"）
+                    view = dict(state)
+                    view["slots"] = {**(state.get("slots") or {}), **slots_in_text}
                     return {
                         "matched": True,
                         "layer": "rule",
                         "intent": rule["intent"],
                         "confidence": 1.0,
                         "rule_id": rule["rule_id"],
-                        "slots": {},
+                        "slots": slots_in_text,
                         "next_action": rule.get("next_action", "流程追问解答"),
-                        "reply": self._render_answer(rule, state),
+                        "reply": self._render_answer(rule, view),
                     }
 
-        # ---- 2. 关键词/正则匹配 ----
+            # ---- 2. 意图关键词匹配（允许话题切换）----
+            result = self._matcher.match(text)
+            if result:
+                return {
+                    "matched": True,
+                    "layer": "rule",
+                    **result,
+                    "next_action": NEXT_ACTIONS[result["intent"]],
+                }
+
+            # ---- 3. 槽位填充（A1）：消息含订单号 → 填槽/覆盖，继续原意图 ----
+            if slots_in_text.get("order_id") and state["intent"] in SLOT_ORDER_INTENTS:
+                return {
+                    "matched": True,
+                    "layer": "rule",
+                    "intent": state["intent"],
+                    "confidence": 1.0,
+                    "rule_id": "SM-SLOT",
+                    "slots": slots_in_text,
+                    "next_action": NEXT_ACTIONS[state["intent"]],
+                }
+
+        # ---- 无会话意图（或状态机未命中）：常规关键词/正则匹配 ----
         result = self._matcher.match(text)
         if result:
             return {
@@ -115,7 +136,19 @@ class RuleLayer:
                 "next_action": NEXT_ACTIONS[result["intent"]],
             }
 
-        # ---- 3. 未命中 → 放行到 C-2 上下文层 ----
+        # ---- 无意图纯订单号：直接查订单详情并引导（修复"开局报单号"场景）----
+        if slots_in_text.get("order_id"):
+            return {
+                "matched": True,
+                "layer": "rule",
+                "intent": None,
+                "confidence": 1.0,
+                "rule_id": "SM-SLOT",
+                "slots": slots_in_text,
+                "next_action": "查询订单详情",
+            }
+
+        # ---- 未命中 → 放行到 C-2 上下文层 ----
         return {"matched": False, "layer": "rule"}
 
     def _render_answer(self, rule: dict, state: dict) -> dict:

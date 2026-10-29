@@ -15,7 +15,7 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13"]:
         p._sessions.clear(sid)
 
 
@@ -110,3 +110,19 @@ def test_审核时效追问端到端(pl):
     r = pl.process("p-t11", "什么时候审核")
     assert r["trace"]["rule"]["rule_id"] == "SM-002"
     assert "24 小时" in r["reply"]["content"]
+
+
+def test_带前缀订单号端到端(pl):
+    """修复验证：客服要订单号 → 用户回"订单号是 xxx" → 直接出退货结论。"""
+    pl.process("p-t12", "我想退货")
+    r = pl.process("p-t12", "订单号是 202610180003")
+    assert r["trace"]["rule"]["rule_id"] == "SM-SLOT"
+    assert r["reply"]["type"] == "return_result" and "已受理" in r["reply"]["content"]
+
+
+def test_开局报订单号_查详情并引导(pl):
+    """修复验证：无上下文直接报订单号 → 返回订单详情 + 引导下一步，不追问。"""
+    r = pl.process("p-t13", "202610180003")
+    assert r["trace"]["rule"]["rule_id"] == "SM-SLOT"
+    assert r["reply"]["type"] == "order" and "轻便运动鞋" in r["reply"]["content"]
+    assert "请问您想" in r["reply"]["content"]

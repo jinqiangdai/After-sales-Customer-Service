@@ -167,6 +167,15 @@ class FunnelPipeline:
         intent = result["intent"]
         slots = result.get("slots") or {}
 
+        # 无意图纯订单号（SM-SLOT + intent=None）：直接查订单详情并引导下一步
+        if result.get("rule_id") == "SM-SLOT" and not intent:
+            data = query_order(slots.get("order_id", ""))
+            if "error" in data:
+                return {"type": "text", "content": data["error"], "actions": []}
+            reply = build_reply("query_order", data)
+            reply["content"] += "\n请问您想查询物流、申请退货还是咨询其他问题？"
+            return reply
+
         if intent == "转人工":
             return HANDOFF_REPLY
 

@@ -98,3 +98,25 @@ def test_状态机_运费追问有订单号():
     r = layer.process("s-test-16", "运费谁出")
     assert r["rule_id"] == "SM-001" and "FRE-001" in r["reply"]["content"]
     layer._sessions.clear("s-test-16")
+
+
+def test_状态机_带前缀的订单号填充():
+    """回归：用户回复"订单号是 202610180003"这类带前缀的格式也要接住（不只纯数字）。"""
+    layer._sessions.set("s-test-17", {"intent": "退换货申请", "slots": {}})
+    r = layer.process("s-test-17", "订单号是 202610180003")
+    assert r["rule_id"] == "SM-SLOT" and r["slots"].get("order_id") == "202610180003"
+    layer._sessions.clear("s-test-17")
+
+
+def test_状态机_新订单号覆盖旧槽位():
+    """回归：流程中用户改报另一个订单号 → 覆盖旧槽位继续流程。"""
+    layer._sessions.set("s-test-18", {"intent": "退换货申请", "slots": {"order_id": "202610180003"}})
+    r = layer.process("s-test-18", "202610200002")
+    assert r["rule_id"] == "SM-SLOT" and r["slots"].get("order_id") == "202610200002"
+    layer._sessions.clear("s-test-18")
+
+
+def test_无会话意图纯订单号():
+    """回归：开局直接报订单号 → SM-SLOT + intent=None（由 pipeline 查订单详情并引导）。"""
+    r = layer.process("s-test-19", "202610180003")
+    assert r["rule_id"] == "SM-SLOT" and r["intent"] is None
