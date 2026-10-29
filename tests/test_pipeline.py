@@ -15,8 +15,19 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16"]:
         p._sessions.clear(sid)
+
+
+@pytest.fixture(autouse=True)
+def _clean_return_requests():
+    """清理 apply_return 写入 Redis 的实时退货申请，避免测试间状态污染。"""
+    yield
+    from app.tools import executors as ex
+
+    r = ex._redis()
+    for oid in ["202610180003", "202609280006", "202610200001", "202610180004"]:
+        r.delete(f"return_request:{oid}")
 
 
 def test_规则层命中_转人工(pl):
@@ -26,10 +37,14 @@ def test_规则层命中_转人工(pl):
 
 
 def test_规则层命中_查物流直接答(pl):
-    """规则优先的体现：订单号正则 + 关键词在规则层就完成分派与回复，零 LLM 调用。"""
+    """规则优先的体现：订单号正则 + 关键词在规则层就完成分派与回复，零 LLM 调用。
+
+    问题 1 修复后回复类型为订单全景（order_overview）：物流 + 订单状态 + 售后合并。
+    """
     r = pl.process("p-t2", "订单 202610200002 到哪了")
     assert r["trace"]["rule"]["matched"] is True
-    assert r["reply"]["type"] == "logistics" and "转运中心" in r["reply"]["content"]
+    assert r["reply"]["type"] == "order_overview" and "转运中心" in r["reply"]["content"]
+    assert "当前订单状态" in r["reply"]["content"]
     assert "tool" not in r["trace"]  # 没走到工具层
 
 
@@ -105,11 +120,35 @@ def test_槽位填充后完成退货(pl):
 
 
 def test_审核时效追问端到端(pl):
-    """修复验证：退货流程中问"什么时候审核" → 秒答 24 小时，不再要订单号。"""
+    """修复验证：退货流程中问"什么时候审核" → 秒答 24 小时（全局规则 SM-REVIEW）。"""
     pl.process("p-t11", "订单 202610180003 我要退货")
     r = pl.process("p-t11", "什么时候审核")
-    assert r["trace"]["rule"]["rule_id"] == "SM-002"
+    assert r["trace"]["rule"]["rule_id"] == "SM-REVIEW"
     assert "24 小时" in r["reply"]["content"]
+
+
+def test_查状态全景_含售后进度(pl):
+    """问题 1 修复验证：问状态一次答全——订单状态 + 无在途物流 + 退货申请进度。"""
+    r = pl.process("p-t14", "订单 202610080007 到哪了")
+    assert r["reply"]["type"] == "order_overview"
+    content = r["reply"]["content"]
+    assert "退货中" in content and "等待商家审核" in content and "暂无在途物流轨迹" in content
+
+
+def test_全局审核时效_无申请订单(pl):
+    """问题 2 修复验证：问审核时效但订单无退货申请 → 如实说明，不答非所问。"""
+    r = pl.process("p-t15", "订单 202610180004 什么时候审核")
+    assert r["trace"]["rule"]["rule_id"] == "SM-REVIEW"
+    assert "尚未提交退货申请" in r["reply"]["content"]
+
+
+def test_转人工即执行(pl):
+    """问题 3 修复验证：明确要求转人工 → 直接给转接进度 + 工单，不再重复抱歉话术。"""
+    r = pl.process("p-t16", "我要转人工", user_id="u1002")
+    assert r["reply"]["type"] == "handoff"
+    assert "已为您转接人工客服" in r["reply"]["content"]
+    assert "工单" in r["reply"]["content"]
+    assert "抱歉" not in r["reply"]["content"]
 
 
 def test_带前缀订单号端到端(pl):

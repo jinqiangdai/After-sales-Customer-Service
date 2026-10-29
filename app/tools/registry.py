@@ -91,6 +91,20 @@ TOOLS: list[dict] = [
     {
         "type": "function",
         "function": {
+            "name": "query_return_progress",
+            "description": "查询订单的退货申请进度与审核时效。用户问'什么时候审核''审核进度''退货到哪一步了'时使用——必须用本工具查询，不要凭记忆回答审核时效。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "order_id": {"type": "string", "description": "12 位订单号"},
+                },
+                "required": ["order_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
             "name": "request_human",
             "description": "转接人工客服。用户情绪激烈、明确要求人工、或系统无法给出有把握的答复时调用。",
             "parameters": {
@@ -111,6 +125,7 @@ EXECUTORS: dict = {
     "apply_return": executors.apply_return,
     "create_ticket": executors.create_ticket,
     "query_warranty": executors.query_warranty,
+    "query_return_progress": executors.query_return_progress,
     "request_human": executors.request_human,
 }
 
@@ -121,5 +136,6 @@ TOOL_INTENTS: dict = {
     "apply_return": "退换货申请",
     "create_ticket": "转人工",
     "query_warranty": "商品参数咨询",
+    "query_return_progress": "退换货申请",
     "request_human": "转人工",
 }

@@ -19,6 +19,10 @@ from app.tools.executors import query_order
 # 需要订单号才能继续的意图（槽位填充的适用范围）
 SLOT_ORDER_INTENTS = ("查物流", "退换货申请", "质量投诉")
 
+# 审核时效追问的触发短语（全局规则，问题 2 修复方案 A）：
+# 用短语而非单词"审核"——"审核不通过怎么办"这类问题不应触发时效回答
+REVIEW_FOLLOWUP_KEYWORDS = ["什么时候审核", "多久审核", "审核要多久", "能审核", "审核时效", "审核进度", "什么时候能审核"]
+
 # 流程追问规则（A2）：answer 的 path 指向 return_rules.json 的取数路径，
 # template 用 {value} 占位——数值全部来自规则表，改表即改回答。
 FLOW_FOLLOWUPS: dict[str, list[dict]] = {
@@ -29,16 +33,6 @@ FLOW_FOLLOWUPS: dict[str, list[dict]] = {
             "intent": "退换货申请",
             "next_action": "运费险规则判定",
             "answer": "freight",  # 特殊值：需要查订单的运费险标志（FRE-*）
-        },
-        {
-            "rule_id": "SM-002",
-            "keywords": ["审核"],
-            "intent": "退换货申请",
-            "next_action": "流程时效查询",
-            "answer": {
-                "path": ["return_process", "audit_hours"],
-                "template": "退货申请提交后，商家将在 {value} 小时内完成审核。",
-            },
         },
         {
             "rule_id": "SM-003",
@@ -125,6 +119,75 @@ class RuleLayer:
                     "slots": slots_in_text,
                     "next_action": NEXT_ACTIONS[state["intent"]],
                 }
+
+        # ---- 全局审核时效追问（问题 2 修复方案 A，带前置条件）----
+        # 不限会话意图："什么时候审核"在任何对话里都该被接住；
+        # 且必须查退货申请的真实状态——有进行中申请才答时效，
+        # 否则如实说明（修复"申请被拒后仍答审核时效"的答非所问）
+        if any(k in text for k in REVIEW_FOLLOWUP_KEYWORDS):
+            order_id = slots_in_text.get("order_id") or (state or {}).get("slots", {}).get("order_id")
+            if order_id:
+                order = query_order(order_id)  # return_request 已合并实时 Redis 记录
+                rr = order.get("return_request") if "error" not in order else None
+                if rr and rr.get("state") in ("待商家审核", "等待商家审核"):
+                    audit_hours = load_rules("return_rules.json")["return_process"]["audit_hours"]
+                    return {
+                        "matched": True,
+                        "layer": "rule",
+                        "intent": "退换货申请",
+                        "confidence": 1.0,
+                        "rule_id": "SM-REVIEW",
+                        "slots": slots_in_text,
+                        "next_action": "流程时效查询",
+                        "reply": {
+                            "type": "text",
+                            "content": (
+                                f"您的退货申请（{rr.get('reason', '')}）已于 {str(rr.get('applied_at', ''))[:16]} 提交，"
+                                f"当前状态：{rr['state']}。商家将在 {audit_hours} 小时内完成审核（规则 RET-004）。"
+                            ),
+                            "actions": [],
+                        },
+                    }
+                if rr:
+                    return {
+                        "matched": True,
+                        "layer": "rule",
+                        "intent": "退换货申请",
+                        "confidence": 1.0,
+                        "rule_id": "SM-REVIEW",
+                        "slots": slots_in_text,
+                        "next_action": "流程时效查询",
+                        "reply": {
+                            "type": "text",
+                            "content": f"您的退货申请当前状态：{rr['state']}（{rr.get('reason', '')}）。退货流程已结束。",
+                            "actions": [],
+                        },
+                    }
+                return {
+                    "matched": True,
+                    "layer": "rule",
+                    "intent": "退换货申请",
+                    "confidence": 1.0,
+                    "rule_id": "SM-REVIEW",
+                    "slots": slots_in_text,
+                    "next_action": "流程时效查询",
+                    "reply": {
+                        "type": "text",
+                        "content": "查询到您的订单尚未提交退货申请。需要我帮您发起退货申请吗？",
+                        "actions": [],
+                    },
+                }
+            # 没有订单号：先要单号（此时问时效必然针对某笔订单）
+            return {
+                "matched": True,
+                "layer": "rule",
+                "intent": None,
+                "confidence": 1.0,
+                "rule_id": "SM-REVIEW",
+                "slots": {},
+                "next_action": "澄清追问",
+                "reply": {"type": "text", "content": "请提供您的订单号，我帮您查询审核进度。", "actions": []},
+            }
 
         # ---- 无会话意图（或状态机未命中）：常规关键词/正则匹配 ----
         result = self._matcher.match(text)

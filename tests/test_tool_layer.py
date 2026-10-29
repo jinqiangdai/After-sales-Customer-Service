@@ -93,6 +93,27 @@ def test_request_human():
     assert r["handoff"] is True
 
 
+def test_query_return_progress_有申请():
+    """问题 2 修复方案 B：审核时效作为可查数据暴露（订单 202610080007 种子申请）。"""
+    r = ex.query_return_progress("202610080007")
+    assert r["has_request"] is True and r["audit_hours"] == 24
+    assert r["state"] == "等待商家审核"
+
+
+def test_query_return_progress_无申请():
+    r = ex.query_return_progress("202610180004")
+    assert r["has_request"] is False
+
+
+@pytest.fixture(autouse=True)
+def _clean_return_requests():
+    """清理 apply_return 写入 Redis 的实时退货申请，避免测试间状态污染。"""
+    yield
+    r = ex._redis()
+    for oid in ["202610180003", "202609280006", "202610200001", "202610180004"]:
+        r.delete(f"return_request:{oid}")
+
+
 # ---------------------------------------------------------------- tool_layer 分派（mock LLM）
 
 @pytest.fixture

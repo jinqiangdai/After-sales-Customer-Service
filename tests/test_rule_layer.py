@@ -71,11 +71,20 @@ def test_状态机_槽位填充纯订单号():
 
 
 def test_状态机_审核时效追问():
-    """A2：流程内追问审核时效 → 从规则表 RET-004 取数（数据驱动，24 小时）。"""
-    layer._sessions.set("s-test-13", {"intent": "退换货申请", "slots": {"order_id": "202610180003"}})
+    """全局审核时效规则（SM-REVIEW）：有进行中退货申请 → 从 RET-004 取数答 24 小时。
+
+    用订单 202610080007（orders.json 种子自带"等待商家审核"的申请，确定性好）。
+    """
+    layer._sessions.set("s-test-13", {"intent": "退换货申请", "slots": {"order_id": "202610080007"}})
     r = layer.process("s-test-13", "什么时候审核")
-    assert r["rule_id"] == "SM-002" and "24 小时" in r["reply"]["content"]
+    assert r["rule_id"] == "SM-REVIEW" and "24 小时" in r["reply"]["content"]
     layer._sessions.clear("s-test-13")
+
+
+def test_全局审核时效_无订单号():
+    """全局审核时效规则：没有订单号可查时 → 先要单号（必然针对某笔订单）。"""
+    r = layer.process("s-test-20", "什么时候能审核")
+    assert r["rule_id"] == "SM-REVIEW" and "订单号" in r["reply"]["content"]
 
 
 def test_状态机_寄回时限追问():

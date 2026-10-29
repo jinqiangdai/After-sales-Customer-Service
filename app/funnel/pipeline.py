@@ -68,7 +68,7 @@ class FunnelPipeline:
             # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
                 result["reply"] = self._dispatch_reply(result, text)
-            return self._finish(session_id, state, text, result, trace)
+            return self._finalize(session_id, state, text, result, trace, user_id)
 
         # ---- 2. C-2 上下文层（语义向量匹配）----
         t0 = time.perf_counter()
@@ -79,7 +79,7 @@ class FunnelPipeline:
             # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
                 result["reply"] = self._dispatch_reply(result, text)
-            return self._finish(session_id, state, text, result, trace)
+            return self._finalize(session_id, state, text, result, trace, user_id)
 
         # ---- 3. C-3 工具层（LLM + Function Calling）----
         t0 = time.perf_counter()
@@ -91,18 +91,23 @@ class FunnelPipeline:
         if result["rule_id"] == "TOOL-CLARIFY":
             streak = state["low_conf_streak"] + 1
             if streak >= settings.fallback_rounds:
-                result = self._handoff_with_ticket(
-                    user_id,
-                    reason="连续多轮未能确认用户意图",
-                    description=f"用户消息：{text}",
-                )
-                result["matched"], result["intent"] = True, "转人工"
+                # 统一转人工出口：工单与进度话术由 _finalize 统一处理（问题 3 修复）
+                result = {
+                    "matched": True,
+                    "layer": "pipeline",
+                    "intent": "转人工",
+                    "confidence": 1.0,
+                    "rule_id": "TOOL-HANDOFF",
+                    "slots": {},
+                    "next_action": "转人工",
+                    "reply": HANDOFF_REPLY,
+                }
                 # 转人工后清零 streak，人工接管后的新会话重新计数
                 state["low_conf_streak"] = 0
             else:
                 state["low_conf_streak"] = streak
 
-        return self._finish(session_id, state, text, result, trace)
+        return self._finalize(session_id, state, text, result, trace, user_id)
 
     # ------------------------------------------------------------ 内部工具
 
@@ -181,9 +186,15 @@ class FunnelPipeline:
 
         if intent == "查物流":
             if slots.get("order_id") or slots.get("tracking_no"):
+                # 订单全景（问题 1 修复）：物流 + 订单状态 + 售后进度合并展示，
+                # 用户问"状态"时一次答全，不用二次追问
                 data = query_logistics(order_id=slots.get("order_id"), tracking_no=slots.get("tracking_no"))
                 if "error" in data:
                     return {"type": "text", "content": data["error"], "actions": []}
+                merged = query_order(data["order_id"])
+                if "error" not in merged:
+                    merged.update({"nodes": data["nodes"], "expected_delivery": data.get("expected_delivery")})
+                    return build_reply("order_overview", merged)
                 return build_reply("query_logistics", data)
             return {"type": "text", "content": "请提供您的订单号或运单号，我帮您查询物流进度。", "actions": []}
 
@@ -210,12 +221,13 @@ class FunnelPipeline:
         return {"type": "text", "content": "已收到您的问题，正在为您处理。", "actions": []}
 
     def _handoff_with_ticket(self, user_id: str | None, reason: str, description: str) -> dict:
-        """通用转人工出口：话术 + 可选工单（streak 达标等场景复用）。"""
-        content = HANDOFF_REPLY["content"]
+        """统一转人工执行器（问题 3 修复）：用户明确要求转人工即执行，
+        不再重复抱歉话术——直接创建工单 + 输出转接进度。"""
+        content = "已为您转接人工客服，预计等待 1 分钟。"
         ticket_id = None
         if user_id:
             ticket_id = create_ticket(user_id, "其他", description, "")["ticket_id"]
-            content += f"\n【工单已创建：{ticket_id}】"
+            content += f"\n【工单 {ticket_id} 已创建，已收集的信息将同步给人工客服，无需重复描述。】"
         return {
             "matched": True,
             "layer": "pipeline",
@@ -226,7 +238,20 @@ class FunnelPipeline:
             "next_action": "转人工",
             "reply": {"type": "handoff", "content": content, "actions": []},
             "ticket_id": ticket_id,
+            "trace": {"handoff_reason": reason},
         }
+
+    def _finalize(self, session_id: str, state: dict, text: str, result: dict, trace: dict, user_id: str | None) -> dict:
+        """收尾处理：转人工统一执行（问题 3）→ 回写状态。
+
+        任何出口产生 handoff 型回复且尚未创建工单（非投诉升级路径）时，
+        统一走 _handoff_with_ticket：创建工单 + 进度话术；
+        投诉升级（escalated=True）自带工单与优先处理话术，不重复转换。
+        """
+        if (result.get("reply") or {}).get("type") == "handoff" and not result.get("escalated"):
+            reason = (result.get("trace") or {}).get("handoff_reason", "用户要求转人工")
+            result = self._handoff_with_ticket(user_id, reason, f"用户消息：{text}")
+        return self._finish(session_id, state, text, result, trace)
 
     def _finish(self, session_id: str, state: dict, text: str, result: dict, trace: dict) -> dict:
         """回写 L1 状态并组装最终返回（reply + trace）。"""

@@ -92,6 +92,49 @@ def build_reply(name: str, data: dict) -> dict:
         )
         return {"type": "warranty", "content": content, "actions": []}
 
+    if name == "query_return_progress":
+        # 退货申请进度与审核时效（问题 2 修复：LLM 有据可查，不再猜 48 小时）
+        if not data["has_request"]:
+            return {"type": "text", "content": "该订单尚未提交退货申请。需要我帮您发起退货申请吗？", "actions": []}
+        if data.get("note"):  # 退货流程已结束（如退款完成）
+            return {
+                "type": "text",
+                "content": f"您的退货申请当前状态：{data['state']}（{data.get('reason', '')}）。退货流程已结束。",
+                "actions": [],
+            }
+        return {
+            "type": "text",
+            "content": (
+                f"您的退货申请（{data.get('reason', '')}）已于 {str(data.get('applied_at', ''))[:16]} 提交，"
+                f"当前状态：{data['state']}。商家将在 {data['audit_hours']} 小时内完成审核（规则 RET-004），"
+                f"审核通过后 {data['send_back_days']} 天内寄出商品，验货合格后 {data['refund_days']} 退款。"
+            ),
+            "actions": [],
+        }
+
+    if name == "order_overview":
+        # 订单全景（问题 1 修复）：物流 + 订单状态 + 售后进度合并展示，
+        # 避免用户问"状态"时只答物流、售后还要二次提问
+        d = data
+        lines = [
+            f"订单 {d['order_id']}：{d['product']['name']}（{d['product']['category']}）",
+            f"当前订单状态：{d['status']}",
+        ]
+        if d.get("nodes"):
+            lines.append("物流轨迹：")
+            for n in d["nodes"]:
+                lines.append(f"  - {n['time'][:16]} {n['description']}（{n['location']}）")
+            if d.get("expected_delivery"):
+                lines.append(f"预计 {d['expected_delivery']} 送达")
+        else:
+            lines.append("物流：暂无在途物流轨迹")
+        rr = d.get("return_request")
+        if rr:
+            lines.append(f"售后进度：退货申请（{rr.get('reason', '')}）——状态：{rr.get('state', '')}，申请时间：{str(rr.get('applied_at', ''))[:16]}")
+        else:
+            lines.append("售后：暂无进行中的售后事项")
+        return {"type": "order_overview", "content": "\n".join(lines), "actions": []}
+
     if name == "request_human":
         return HANDOFF_REPLY
 

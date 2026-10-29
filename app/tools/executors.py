@@ -37,6 +37,16 @@ def _find_order(order_id: str) -> dict | None:
     return None
 
 
+def _live_return_request(order_id: str) -> dict | None:
+    """读取 Redis 中的实时退货申请（apply_return 受理时写入），无则返回 None。
+
+    订单文件（orders.json）里的 return_request 是种子数据；实时受理的申请
+    写入 Redis。查询时必须两者合并——否则"刚受理的申请"在查询时看不到。
+    """
+    r = _redis()
+    return r.hgetall(f"return_request:{order_id}") or None
+
+
 # ---------------------------------------------------------------- 查物流
 
 def query_logistics(order_id: str = None, tracking_no: str = None) -> dict:
@@ -78,7 +88,11 @@ def query_logistics(order_id: str = None, tracking_no: str = None) -> dict:
 # ---------------------------------------------------------------- 查订单
 
 def query_order(order_id: str) -> dict:
-    """查询订单详情：商品、时间、状态、双时间状态轨迹、退货申请信息。"""
+    """查询订单详情：商品、时间、状态、双时间状态轨迹、退货申请信息。
+
+    退货申请信息 = 种子数据（orders.json）与实时受理记录（Redis）的合并，
+    保证"刚受理的申请"立即可查（问题 1/2 修复的数据基础）。
+    """
     order = _find_order(order_id)
     if order is None:
         return {"error": "未找到该订单，请核对订单号"}
@@ -92,7 +106,7 @@ def query_order(order_id: str) -> dict:
         "status": order["status"],
         # 双时间状态轨迹：valid_time 为业务发生时间，transaction_time 为系统记录时间
         "status_timeline": order["status_timeline"],
-        "return_request": order.get("return_request"),
+        "return_request": order.get("return_request") or _live_return_request(order_id),
         "issue": order.get("issue"),
     }
 
@@ -206,6 +220,46 @@ def query_warranty(category: str) -> dict:
                 "notes": p["notes"],
             }
     return {"error": f"未找到品类「{category}」的保修政策，可选品类：{', '.join(p['category'] for p in policies)}"}
+
+
+# ---------------------------------------------------------------- 查退货进度
+
+def query_return_progress(order_id: str) -> dict:
+    """查询退货申请进度与审核时效（RET-004 取数，问题 2 修复方案 B）。
+
+    修复 LLM 幻觉根源：此前"什么时候审核"落到工具层时，LLM 没有任何工具
+    能查审核时效，只能从训练知识里猜（用户实测猜出了 48 小时——错误事实）。
+    本工具把审核时效作为可查询数据暴露给 LLM，让它有据可答、不再猜。
+    """
+    order = _find_order(order_id)
+    if order is None:
+        return {"error": "未找到该订单，请核对订单号"}
+
+    # 合并种子数据与实时受理记录（与 query_order 同一口径）
+    rr = order.get("return_request") or _live_return_request(order_id)
+    rp = _load("rules/return_rules.json")["return_process"]
+
+    if rr and rr.get("state") in ("待商家审核", "等待商家审核"):
+        return {
+            "order_id": order_id,
+            "has_request": True,
+            "state": rr["state"],
+            "reason": rr.get("reason", ""),
+            "applied_at": rr.get("applied_at", ""),
+            "audit_hours": rp["audit_hours"],
+            "send_back_days": rp["send_back_days"],
+            "refund_days": rp["refund_days"],
+        }
+    if rr:
+        # 退货流程已结束（如退款完成）
+        return {
+            "order_id": order_id,
+            "has_request": True,
+            "state": rr["state"],
+            "reason": rr.get("reason", ""),
+            "note": "退货流程已结束",
+        }
+    return {"order_id": order_id, "has_request": False, "note": "该订单尚未提交退货申请"}
 
 
 # ---------------------------------------------------------------- 转人工
