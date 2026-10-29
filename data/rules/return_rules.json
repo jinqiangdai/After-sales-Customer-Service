@@ -35,5 +35,10 @@
     "send_back_days": 7,
     "refund_days": "1-3 个工作日",
     "note": "审核通过后用户需在 7 天内寄出商品；验货合格后 1-3 个工作日退款"
+  },
+  "duplicate_application": {
+    "rule_id": "RET-005",
+    "name": "重复申请检查",
+    "note": "订单已在退货流程中（待商家审核/等待商家审核），无需重复申请"
   }
 }

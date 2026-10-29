@@ -14,6 +14,7 @@ import pytest
 
 from app.funnel import tool_layer
 from app.funnel.tool_layer import ToolLayer
+from app.rules import data_access as da
 from app.tools import executors as ex
 
 
@@ -59,24 +60,25 @@ class FixedDate(date):
 
 
 def test_apply_return_窗口内通过(monkeypatch):
-    monkeypatch.setattr(ex, "date", FixedDate)
+    monkeypatch.setattr(da, "date", FixedDate)
     # 订单 202610180003：签收 10-25，次日 10-26 起算 → 10-29 为第 4 天，在 7 天窗口内
     r = ex.apply_return("202610180003", "七天无理由")
     assert r["decision"] == "approved" and r["rule_id"] == "RET-001" and r["signed_day"] == 4
 
 
 def test_apply_return_超窗拒绝(monkeypatch):
-    monkeypatch.setattr(ex, "date", FixedDate)
+    monkeypatch.setattr(da, "date", FixedDate)
     # 订单 202609280006：签收 10-08，次日 10-09 起算 → 10-29 为第 21 天，超 7 天窗口
     r = ex.apply_return("202609280006", "七天无理由")
     assert r["decision"] == "rejected" and r["rule_id"] == "RET-001"
     assert "质量问题" in r["suggestion"]  # 拒绝时给出升级建议
 
 
-def test_apply_return_质量问题15天窗口(monkeypatch):
-    monkeypatch.setattr(ex, "date", FixedDate)
+def test_apply_return_质量超15天转保修(monkeypatch):
+    monkeypatch.setattr(da, "date", FixedDate)
     r = ex.apply_return("202609280006", "质量问题")
-    assert r["decision"] == "rejected" and r["rule_id"] == "RET-002"  # 21 天同样超 15 天
+    # 21 天同样超 15 天质量窗口 → RET-003 转保修（引擎完整版后的规则）
+    assert r["decision"] == "rejected" and r["rule_id"] == "RET-003"
 
 
 def test_apply_return_未签收():
@@ -109,7 +111,7 @@ def test_query_return_progress_无申请():
 def _clean_return_requests():
     """清理 apply_return 写入 Redis 的实时退货申请，避免测试间状态污染。"""
     yield
-    r = ex._redis()
+    r = da.redis_client()
     for oid in ["202610180003", "202609280006", "202610200001", "202610180004"]:
         r.delete(f"return_request:{oid}")
 

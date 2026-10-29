@@ -50,7 +50,7 @@ TOOLS: list[dict] = [
                     "order_id": {"type": "string", "description": "12 位订单号"},
                     "reason": {
                         "type": "string",
-                        "description": "退货原因，如：七天无理由、尺码不合适、质量问题",
+                        "description": "退货原因，取值为：七天无理由 / 尺码不合适 / 质量问题 / 其他",
                     },
                 },
                 "required": ["order_id"],

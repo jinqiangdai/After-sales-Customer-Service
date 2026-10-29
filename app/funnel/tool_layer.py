@@ -65,15 +65,23 @@ def build_reply(name: str, data: dict) -> dict:
         if data["decision"] == "approved":
             content = (
                 f"您的退货申请已受理（签收第 {data['signed_day']} 天，在 {data['window_days']} 天窗口内，"
-                f"规则 {data['rule_id']}）。\n后续流程：{'；'.join(data['next_steps'])}。"
-                + ("\n订单含运费险，寄回运费可获赔付（首重 12 元）。" if data["freight_insurance"] else "\n订单不含运费险，寄回运费需自理。")
+                f"规则 {data['rule_id']}）。\n后续流程：{'；'.join(data['next_steps'])}。\n"
+                f"{data['freight']['content']}"
             )
             return {"type": "return_result", "content": content, "actions": [{"label": "确认退货", "value": "confirm_return"}]}
-        # 超窗拒绝：合法业务结论，附依据与建议
-        content = (
-            f"很抱歉，您的订单签收已第 {data['signed_day']} 天，超过 {data['window_days']} 天退换货窗口"
-            f"（规则 {data['rule_id']}），无法受理退货申请。\n建议：{data['suggestion']}。"
-        )
+        # 拒绝三态（引擎 reject_type）：重复申请 / 品类排除 / 超窗
+        if data.get("reject_type") == "duplicate":
+            content = (
+                f"您的订单已在退货流程中（状态：{data.get('state', '处理中')}），无需重复申请。"
+                "如需查询审核进度或运费政策，随时问我。"
+            )
+        elif data.get("reject_type") == "excluded":
+            content = f"很抱歉，该商品不支持无理由退货：{data['reason']}（规则 {data['rule_id']}）。"
+        else:  # 超窗拒绝：合法业务结论，附依据与建议
+            content = (
+                f"很抱歉，您的订单签收已第 {data['signed_day']} 天，超过 {data['window_days']} 天退换货窗口"
+                f"（规则 {data['rule_id']}），无法受理退货申请。\n建议：{data['suggestion']}。"
+            )
         return {"type": "return_result", "content": content, "actions": []}
 
     if name == "create_ticket":

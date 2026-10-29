@@ -23,9 +23,9 @@ def pl():
 def _clean_return_requests():
     """清理 apply_return 写入 Redis 的实时退货申请，避免测试间状态污染。"""
     yield
-    from app.tools import executors as ex
+    from app.rules import data_access as da
 
-    r = ex._redis()
+    r = da.redis_client()
     for oid in ["202610180003", "202609280006", "202610200001", "202610180004"]:
         r.delete(f"return_request:{oid}")
 

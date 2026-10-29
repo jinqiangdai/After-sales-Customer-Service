@@ -12,6 +12,7 @@
 """
 from app.funnel.actions import NEXT_ACTIONS  # 意图 → 下一步动作（与上下文层共用）
 from app.memory.session_state import SessionState
+from app.rules.engine import FreightEngine  # 运费险判定统一走业务规则引擎（FRE-*）
 from app.rules.rule_loader import load_rules
 from app.rules.rule_matcher import RuleMatcher
 from app.tools.executors import query_order
@@ -224,21 +225,12 @@ class RuleLayer:
         spec = rule.get("answer")
 
         if spec == "freight":
+            # 运费险判定统一走业务规则引擎（FRE-*），不再在规则层内联实现
             order_id = (state.get("slots") or {}).get("order_id")
             if order_id:
-                order = query_order(order_id)
-                if "error" not in order:
-                    if order["freight_insurance"]:
-                        return {
-                            "type": "text",
-                            "content": "您的订单含运费险：寄回时先垫付运费，验货退款后运费险按首重 1kg 赔付 12 元至原支付账户（规则 FRE-001）。",
-                            "actions": [],
-                        }
-                    return {
-                        "type": "text",
-                        "content": "您的订单不含运费险，寄回运费需自理（规则 FRE-003）。",
-                        "actions": [],
-                    }
+                freight = FreightEngine().evaluate(order_id)
+                if freight.get("rule_id"):
+                    return {"type": "text", "content": freight["content"], "actions": []}
             return {
                 "type": "text",
                 "content": "退货运费按订单是否含运费险而定：含运费险先垫付、按首重 1kg 赔付 12 元；不含则自理。提供订单号后我可为您确认。",

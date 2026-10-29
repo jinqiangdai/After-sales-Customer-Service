@@ -209,20 +209,10 @@ class FunnelPipeline:
 
         if intent == "退换货申请":
             if slots.get("order_id"):
-                # 重复申请检查（根因 3 修复）：订单已在退货流程中 → 提示无需重复申请
-                order = query_order(slots["order_id"])
-                if "error" not in order:
-                    rr = order.get("return_request")
-                    if rr and rr.get("state") in ("待商家审核", "等待商家审核"):
-                        return {
-                            "type": "text",
-                            "content": (
-                                f"您的订单已在退货流程中（状态：{rr['state']}），无需重复申请。"
-                                "如需查询审核进度或运费政策，随时问我。"
-                            ),
-                            "actions": [],
-                        }
-                data = apply_return(slots["order_id"], "七天无理由")
+                # 完整判定链在业务规则引擎（含品类排除/重复申请 RET-005/时间窗口/运费险），
+                # 此前在 pipeline 的手工重复申请检查已移入引擎
+                reason = "质量问题" if "质量" in text else "七天无理由"
+                data = apply_return(slots["order_id"], reason)
                 if "error" in data:
                     return {"type": "text", "content": data["error"], "actions": []}
                 return build_reply("apply_return", data)
