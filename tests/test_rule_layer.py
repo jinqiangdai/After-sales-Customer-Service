@@ -87,6 +87,25 @@ def test_全局审核时效_无订单号():
     assert r["rule_id"] == "SM-REVIEW" and "订单号" in r["reply"]["content"]
 
 
+def test_共现冲突_弱词不抢强词():
+    """方向 B 回归（用户实测发现）：『查询』（弱词·查物流）与『保修政策』
+    （强词·参数咨询）同现 → 强词胜出，判参数咨询。"""
+    r = layer.process("s-test-21", "我要查询一下保修政策")
+    assert r["rule_id"] == "INT-005"
+
+
+def test_共现冲突_查询加物流():
+    """同一弱词『查询』与强词『物流』同现 → 强词胜出，判查物流。"""
+    r = layer.process("s-test-22", "帮我查一下物流")
+    assert r["rule_id"] == "INT-002"
+
+
+def test_仅弱词命中仍可匹配():
+    """只有弱词命中时（无任何强词）→ 弱词兜底，仍可匹配。"""
+    r = layer.process("s-test-23", "帮我查一下")
+    assert r["rule_id"] == "INT-002"
+
+
 def test_状态机_寄回时限追问():
     layer._sessions.set("s-test-14", {"intent": "退换货申请", "slots": {}})
     r = layer.process("s-test-14", "怎么寄回")

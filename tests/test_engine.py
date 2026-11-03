@@ -12,7 +12,7 @@ class FixedDate(date):
 
     @classmethod
     def today(cls):
-        return cls(2026, 10, 29)
+        return cls(2026, 11, 5)
 
 
 @pytest.fixture(autouse=True)

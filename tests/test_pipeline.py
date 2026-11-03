@@ -15,7 +15,7 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17"]:
         p._sessions.clear(sid)
 
 
@@ -149,6 +149,13 @@ def test_转人工即执行(pl):
     assert "已为您转接人工客服" in r["reply"]["content"]
     assert "工单" in r["reply"]["content"]
     assert "抱歉" not in r["reply"]["content"]
+
+
+def test_查询保修政策不再判查物流(pl):
+    """共现冲突回归（用户实测发现）：查询+保修政策 → 参数咨询引导，不再要订单号查物流。"""
+    r = pl.process("p-t17", "我要查询一下保修政策")
+    assert r["trace"]["rule"]["rule_id"] == "INT-005"
+    assert "订单号" not in r["reply"]["content"]
 
 
 def test_带前缀订单号端到端(pl):

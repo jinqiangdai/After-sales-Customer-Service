@@ -45,15 +45,18 @@ class RuleMatcher:
         # 2. 正则槽位提取（格式特征）
         slots = self.extract_slots(text)
 
-        # 3. 关键词匹配，优先级取最高（同级按规则表顺序，先到先得）
-        best: dict | None = None
-        for rule in self._rules["rules"]:
-            if any(k in text for k in rule["keywords"]):
-                if best is None or rule["priority"] > best["priority"]:
-                    best = rule
-
-        if best is None:
+        # 3. 关键词分级匹配（共现冲突修复，方向 B）：
+        #    先收集 strong 词命中的规则，取 priority 最高；
+        #    仅当无 strong 词命中时，才在 weak 词命中的规则中取 priority 最高。
+        # 设计动机：『查询一下保修政策』同时命中弱词『查询』（查物流）与
+        # 强词『保修政策』（参数咨询）——若按统一优先级取最高，弱词会抢判意图；
+        # 分级后强词永远压过弱词，弱词只在没有强词信号时兜底。
+        strong_hits = [r for r in self._rules["rules"] if any(k in text for k in r.get("strong", []))]
+        if not strong_hits:
+            strong_hits = [r for r in self._rules["rules"] if any(k in text for k in r.get("weak", []))]
+        if not strong_hits:
             return None
+        best = max(strong_hits, key=lambda r: r["priority"])
         return {
             "intent": best["intent"],
             "rule_id": best["rule_id"],
