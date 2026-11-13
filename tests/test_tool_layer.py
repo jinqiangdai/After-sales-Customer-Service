@@ -56,7 +56,7 @@ class FixedDate(date):
 
     @classmethod
     def today(cls):
-        return cls(2026, 11, 5)
+        return cls(2026, 11, 15)
 
 
 def test_apply_return_窗口内通过(monkeypatch):

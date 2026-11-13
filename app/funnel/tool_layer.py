@@ -152,13 +152,24 @@ def build_reply(name: str, data: dict) -> dict:
 class ToolLayer:
     """C-3 工具层。"""
 
-    def process(self, session_id: str, text: str, history: list[dict] | None = None) -> dict:
+    def process(
+        self,
+        session_id: str,
+        text: str,
+        history: list[dict] | None = None,
+        memory_context: str | None = None,
+    ) -> dict:
         """处理一条消息，返回统一漏斗结果结构（含最终 reply）。
 
-        history：最近几轮对话 [{role, content}]，由 pipeline 串联后传入。
+        history：最近几轮对话 [{role, content}]，由 pipeline 串联后传入；
+        memory_context：会话开场时由 MemoryManager 召回的背景记忆
+        （L2 档案 / L3 摘要 / L4 相关案例），作为独立 system 段注入。
         """
-        # 决策 4：system 角色设定 + 最近 6 轮历史 + 当前消息
+        # 决策 4：system 角色设定 + 记忆背景（可选）+ 最近 6 轮历史 + 当前消息
         messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if memory_context:
+            # 记忆注入：让 LLM"知道用户是谁、上次聊到哪、有过什么案例"
+            messages.append({"role": "system", "content": f"【用户背景记忆】\n{memory_context}"})
         for h in (history or [])[-6:]:
             messages.append({"role": h["role"], "content": h["content"]})
         messages.append({"role": "user", "content": text})

@@ -19,6 +19,7 @@ from app.config import settings
 from app.funnel.context_layer import ContextLayer
 from app.funnel.rule_layer import RuleLayer
 from app.funnel.tool_layer import HANDOFF_REPLY, ToolLayer, build_reply
+from app.memory.manager import MemoryManager
 from app.memory.session_state import SessionState
 from app.tools.executors import apply_return, create_ticket, query_logistics, query_order, query_warranty
 
@@ -53,10 +54,21 @@ class FunnelPipeline:
         self._rule = RuleLayer()
         self._context = ContextLayer()
         self._tool = ToolLayer()
+        # 四层记忆统一入口（L2 档案 / L3 摘要 / L4 语义案例），CLI 结束会话时调用 summarize
+        self.memory = MemoryManager()
 
     def process(self, session_id: str, text: str, user_id: str | None = None) -> dict:
         """处理一条用户消息，返回 {reply, trace, intent}。"""
-        state = self._sessions.get(session_id) or _init_state()
+        raw_state = self._sessions.get(session_id)
+        first_turn = raw_state is None
+        # 会话首轮 + 有用户身份：召回记忆（L2 档案/L3 摘要/L4 案例），
+        # 背景注入工具层、未完成事项作为开场提醒（记忆的活演示）
+        memory = (
+            self.memory.get_context(user_id, text)
+            if (first_turn and user_id)
+            else {"context": None, "pending_note": None}
+        )
+        state = raw_state or _init_state()
         trace: dict = {}
 
         # ---- 1. C-1 规则层（含多轮状态机）----
@@ -68,7 +80,7 @@ class FunnelPipeline:
             # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
                 result["reply"] = self._dispatch_reply(result, text, state)
-            return self._finalize(session_id, state, text, result, trace, user_id)
+            return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
         # ---- 2. C-2 上下文层（语义向量匹配）----
         t0 = time.perf_counter()
@@ -79,11 +91,13 @@ class FunnelPipeline:
             # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
                 result["reply"] = self._dispatch_reply(result, text, state)
-            return self._finalize(session_id, state, text, result, trace, user_id)
+            return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
         # ---- 3. C-3 工具层（LLM + Function Calling）----
         t0 = time.perf_counter()
-        result = self._tool.process(session_id, text, history=state["history"])
+        result = self._tool.process(
+            session_id, text, history=state["history"], memory_context=memory["context"]
+        )
         trace["tool"] = self._trace_entry(result, time.perf_counter() - t0)
 
         # ---- 4. 兜底：连续澄清达标 → 转人工（PRD 4.5 条件 1）----
@@ -107,7 +121,7 @@ class FunnelPipeline:
             else:
                 state["low_conf_streak"] = streak
 
-        return self._finalize(session_id, state, text, result, trace, user_id)
+        return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
     # ------------------------------------------------------------ 内部工具
 
@@ -253,16 +267,34 @@ class FunnelPipeline:
             "trace": {"handoff_reason": reason},
         }
 
-    def _finalize(self, session_id: str, state: dict, text: str, result: dict, trace: dict, user_id: str | None) -> dict:
-        """收尾处理：转人工统一执行（问题 3）→ 回写状态。
+    def _finalize(
+        self,
+        session_id: str,
+        state: dict,
+        text: str,
+        result: dict,
+        trace: dict,
+        user_id: str | None,
+        pending_note: str | None = None,
+    ) -> dict:
+        """收尾处理：转人工统一执行（问题 3）→ 开场提醒前置 → 回写状态。
 
         任何出口产生 handoff 型回复且尚未创建工单（非投诉升级路径）时，
         统一走 _handoff_with_ticket：创建工单 + 进度话术；
         投诉升级（escalated=True）自带工单与优先处理话术，不重复转换。
+        会话首轮且用户有未完成事项时，把提醒语前置到回复开头（记忆活演示）。
         """
         if (result.get("reply") or {}).get("type") == "handoff" and not result.get("escalated"):
             reason = (result.get("trace") or {}).get("handoff_reason", "用户要求转人工")
             result = self._handoff_with_ticket(user_id, reason, f"用户消息：{text}")
+
+        if pending_note and result.get("reply"):
+            # 浅拷贝避免改动共享的 HANDOFF_REPLY 等常量对象
+            result = dict(result)
+            reply = dict(result["reply"])
+            reply["content"] = pending_note + "\n" + reply["content"]
+            result["reply"] = reply
+
         return self._finish(session_id, state, text, result, trace)
 
     def _finish(self, session_id: str, state: dict, text: str, result: dict, trace: dict) -> dict:

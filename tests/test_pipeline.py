@@ -15,7 +15,7 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17", "p-t18"]:
         p._sessions.clear(sid)
 
 
@@ -156,6 +156,14 @@ def test_查询保修政策不再判查物流(pl):
     r = pl.process("p-t17", "我要查询一下保修政策")
     assert r["trace"]["rule"]["rule_id"] == "INT-005"
     assert "订单号" not in r["reply"]["content"]
+
+
+def test_首轮注入记忆开场提醒(pl):
+    """记忆活演示：u1001 有未完成事项 → 首轮回复带提醒，次轮不带。"""
+    r1 = pl.process("p-t18", "我的订单到哪了", user_id="u1001")
+    assert "提醒" in r1["reply"]["content"] and "退货申请" in r1["reply"]["content"]
+    r2 = pl.process("p-t18", "谢谢")
+    assert "提醒" not in r2["reply"]["content"]
 
 
 def test_带前缀订单号端到端(pl):

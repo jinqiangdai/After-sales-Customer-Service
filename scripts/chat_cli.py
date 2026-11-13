@@ -34,7 +34,9 @@ while True:
     if not text:
         continue
     if text.lower() in ("quit", "exit", "q", "退出"):
-        print("会话结束，再见。")
+        # 会话结束：L1 压缩进 L3（沉淀链路），下次会话开场会召回本次摘要
+        summary = pipeline.memory.summarize(session_id, USER_ID)
+        print("会话结束，再见。" + ("（已保存会话摘要）" if summary else ""))
         break
 
     result = pipeline.process(session_id, text, user_id=USER_ID)
