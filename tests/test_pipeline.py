@@ -15,7 +15,7 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17", "p-t18"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17", "p-t18", "p-t19", "p-t20", "p-t21", "p-t22", "p-t23"]:
         p._sessions.clear(sid)
 
 
@@ -164,6 +164,56 @@ def test_首轮注入记忆开场提醒(pl):
     assert "提醒" in r1["reply"]["content"] and "退货申请" in r1["reply"]["content"]
     r2 = pl.process("p-t18", "谢谢")
     assert "提醒" not in r2["reply"]["content"]
+
+
+def test_首轮提醒预填订单号(pl):
+    """明知故问修复：提醒里点名了订单号 → 预填槽位直接服务，不再要单号。
+
+    u1001 首轮问物流 → 系统直接用 pending 订单 202610080007 答全景，
+    回复含"提醒"与订单全景，但不含"请提供您的订单号"。
+    """
+    r = pl.process("p-t19", "我的订单到哪了", user_id="u1001")
+    assert "提醒" in r["reply"]["content"]
+    assert "202610080007" in r["reply"]["content"]
+    assert "请提供您的订单号" not in r["reply"]["content"]
+
+
+def test_纯符号_确定性追问(pl):
+    """符号清洗 + 纯符号兜底：只回澄清话术、零 LLM（trace 无 tool 层）。"""
+    r = pl.process("p-t20", "（（（")
+    assert r["trace"]["rule"]["rule_id"] == "RULE-EMPTY"
+    assert "没太理解" in r["reply"]["content"]
+    assert "tool" not in r["trace"]
+
+
+def test_带符号_清洗后正常匹配(pl):
+    """符号清洗不破坏正常意图：『（退货）』清洗为『退货』→ 正常命中退换货。"""
+    r = pl.process("p-t21", "（退货）")
+    assert r["trace"]["rule"]["rule_id"] == "INT-003"
+
+
+def test_连续纯符号两次转人工(pl):
+    """纯符号追问计入 streak：连续两次 → 条件 1 转人工。"""
+    r1 = pl.process("p-t22", "。。。")
+    assert r1["trace"]["rule"]["rule_id"] == "RULE-EMPTY"
+    r2 = pl.process("p-t22", "。。。")
+    assert r2["reply"]["type"] == "handoff"
+
+
+def test_转人工门槛_LLM单轮判断被降级(monkeypatch, pl):
+    """防御纵深回归（用户实测）：LLM 对碎片调用 request_human → 降级为澄清，
+    不直接转人工；连续第二次才由 streak 转人工。"""
+    from app.funnel import tool_layer
+
+    monkeypatch.setattr(
+        tool_layer.llm,
+        "chat_tools",
+        lambda *a, **k: {"content": None, "tool_calls": [{"name": "request_human", "arguments": json.dumps({"reason": "无法判断用户意图"}, ensure_ascii=False)}]},
+    )
+    r1 = pl.process("p-t23", "（没有")
+    assert r1["reply"]["type"] == "text" and "没太理解" in r1["reply"]["content"]
+    r2 = pl.process("p-t23", "（没有")
+    assert r2["reply"]["type"] == "handoff"  # streak 达标才转人工
 
 
 def test_带前缀订单号端到端(pl):

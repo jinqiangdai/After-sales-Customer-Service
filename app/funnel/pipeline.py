@@ -13,6 +13,7 @@ set() 自带 TTL 刷新；会话超时（30 分钟无活动）由 Redis TTL 自�
 trace 输出：每层记录层名/是否命中/依据/置信度/耗时，
 供开发者调试模式的轨迹面板展示（技术选型轴 F，PRD 8 可追溯的可视化）。
 """
+import re
 import time
 
 from app.config import settings
@@ -45,6 +46,17 @@ def _init_state() -> dict:
     return {"intent": None, "slots": {}, "history": [], "low_conf_streak": 0}
 
 
+# 符号清洗（匹配层/理解层分离设计）：规则层与上下文层的匹配用清洗后文本——
+# 符号不承载语义、是匹配噪音（如"（没有"清洗为"没有"）；工具层 LLM 用原文
+# （信息无损）。只保留中文、英文字母、数字；中文全角数字等边缘情况不在演示范围。
+_STRIP_RE = re.compile(r"[^一-龥A-Za-z0-9]")
+
+
+def _normalize_text(text: str) -> str:
+    """去除符号，只保留中文/字母/数字（用于确定性匹配层）。"""
+    return _STRIP_RE.sub("", text)
+
+
 class FunnelPipeline:
     """三层漏斗串联入口：/api/chat 与 CLI 调试都走这里。"""
 
@@ -69,11 +81,48 @@ class FunnelPipeline:
             else {"context": None, "pending_note": None}
         )
         state = raw_state or _init_state()
+
+        # 记忆预填槽位（明知故问修复）：提醒里点名了订单号（如"订单 202610080007
+        # 退货申请等待商家审核"），直接把它预填进槽位——系统用提醒里的订单继续
+        # 服务，不再回头找用户要单号。这正是"记住用户订单"的最后一环。
+        if first_turn and memory["pending_note"] and not state["slots"].get("order_id"):
+            m = re.search(r"\d{12}", memory["pending_note"])
+            if m:
+                state["slots"]["order_id"] = m.group(0)
+
         trace: dict = {}
+
+        # 符号清洗：确定性匹配层（规则/上下文）用清洗文本；理解层（工具层 LLM）用原文
+        cleaned = _normalize_text(text)
+
+        # ---- 0. 纯符号/空文本：确定性追问兜底（零 LLM，不流入漏斗）----
+        # 符号不承载语义；追问计入 streak，连续达标走统一的转人工出口（条件 1）
+        if not cleaned:
+            state["low_conf_streak"] += 1
+            if state["low_conf_streak"] >= settings.fallback_rounds:
+                result = {
+                    "matched": True, "layer": "pipeline", "intent": "转人工",
+                    "confidence": 1.0, "rule_id": "TOOL-HANDOFF", "slots": {},
+                    "next_action": "转人工", "reply": HANDOFF_REPLY,
+                }
+                state["low_conf_streak"] = 0
+            else:
+                result = {
+                    "matched": True, "layer": "pipeline", "intent": None,
+                    "confidence": None, "rule_id": "RULE-EMPTY", "slots": {},
+                    "next_action": "澄清追问",
+                    "reply": {
+                        "type": "text",
+                        "content": "抱歉我没太理解您的问题，能再描述一下吗？（比如：查物流、申请退货、咨询保修政策）",
+                        "actions": [],
+                    },
+                }
+            trace["rule"] = self._trace_entry(result, 0.0)
+            return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
         # ---- 1. C-1 规则层（含多轮状态机）----
         t0 = time.perf_counter()
-        result = self._rule.process(session_id, text)
+        result = self._rule.process(session_id, cleaned)
         trace["rule"] = self._trace_entry(result, time.perf_counter() - t0)
         if result["matched"]:
             result = self._escalation_check(state, result, user_id)
@@ -84,7 +133,7 @@ class FunnelPipeline:
 
         # ---- 2. C-2 上下文层（语义向量匹配）----
         t0 = time.perf_counter()
-        result = self._context.process(session_id, text)
+        result = self._context.process(session_id, cleaned)
         trace["context"] = self._trace_entry(result, time.perf_counter() - t0)
         if result["matched"]:
             result = self._escalation_check(state, result, user_id)
@@ -93,12 +142,33 @@ class FunnelPipeline:
                 result["reply"] = self._dispatch_reply(result, text, state)
             return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
-        # ---- 3. C-3 工具层（LLM + Function Calling）----
+        # ---- 3. C-3 工具层（LLM + Function Calling，用原文保证信息无损）----
         t0 = time.perf_counter()
         result = self._tool.process(
             session_id, text, history=state["history"], memory_context=memory["context"]
         )
-        trace["tool"] = self._trace_entry(result, time.perf_counter() - t0)
+        elapsed = time.perf_counter() - t0
+
+        # ---- 3.5 转人工准入门槛（防御纵深，不依赖 prompt 遵守度）----
+        # LLM 单轮"无法判断"不应直接转人工：仅当文本有明确转人工表达、
+        # 或 LLM 理由表明情绪激烈/明确要求时才放行 request_human；
+        # 否则降级为澄清追问（走 streak 计数，连续达标才由条件 1 转人工）
+        if result.get("rule_id") == "TOOL-request_human":
+            reason = (result.get("slots") or {}).get("reason", "")
+            explicit = any(k in text for k in ("转人工", "人工", "找真人", "真人"))
+            justified = "情绪" in reason or "要求" in reason
+            if not explicit and not justified:
+                result = {
+                    "matched": True, "layer": "tool", "intent": None,
+                    "confidence": None, "rule_id": "TOOL-CLARIFY", "slots": {},
+                    "next_action": "澄清追问",
+                    "reply": {
+                        "type": "text",
+                        "content": "抱歉我没太理解您的问题，能再描述一下吗？（比如：查物流、申请退货、咨询保修政策）",
+                        "actions": [],
+                    },
+                }
+        trace["tool"] = self._trace_entry(result, elapsed)
 
         # ---- 4. 兜底：连续澄清达标 → 转人工（PRD 4.5 条件 1）----
         # 规则/上下文均未命中、LLM 只能澄清追问时计数；任何一层成功命中即清零
@@ -304,8 +374,8 @@ class FunnelPipeline:
             state["intent"] = result["intent"]
         # 槽位合并：规则层提取的订单号等与已有槽位并集
         state["slots"].update(result.get("slots") or {})
-        # 非澄清路径命中 → streak 清零（澄清路径的累加已在 process 中处理）
-        if result.get("rule_id") != "TOOL-CLARIFY":
+        # 非澄清路径命中 → streak 清零（澄清/纯符号追问的累加已在 process 中处理）
+        if result.get("rule_id") not in ("TOOL-CLARIFY", "RULE-EMPTY"):
             state["low_conf_streak"] = 0
         # 历史追加：用户消息 + 助手回复，裁剪到 HISTORY_LIMIT
         reply_text = result["reply"]["content"]
