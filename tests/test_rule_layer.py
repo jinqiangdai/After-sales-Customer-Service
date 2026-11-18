@@ -106,15 +106,64 @@ def test_仅弱词命中仍可匹配():
     assert r["rule_id"] == "INT-002"
 
 
+def test_全局追问_非退货会话也答时效():
+    """用户场景回归：会话意图是查物流时问'退款多久能到账' → 直接答时效，
+    不再被'退款'强词抢判成新的退货申请。"""
+    layer._sessions.set("s-test-24", {"intent": "查物流", "slots": {"order_id": "202610080007"}})
+    r = layer.process("s-test-24", "退款多久能到账")
+    assert r["rule_id"] == "SM-004" and "1-3 个工作日" in r["reply"]["content"]
+    layer._sessions.clear("s-test-24")
+
+
+def test_全局追问_只读不污染意图():
+    """用户补充 2：时效追问命中返回 intent=None，不修改会话意图。"""
+    layer._sessions.set("s-test-25", {"intent": "查物流", "slots": {"order_id": "202610080007"}})
+    r = layer.process("s-test-25", "退款多久能到账")
+    assert r["intent"] is None
+    assert layer._sessions.get("s-test-25")["intent"] == "查物流"  # 会话意图未被改写
+    layer._sessions.clear("s-test-25")
+
+
+def test_闲聊快路径_确认词():
+    """缺陷 1 修复回归：确认/寒暄词走 RULE-CHAT，不参与 streak。"""
+    r = layer.process("s-test-27", "好的")
+    assert r["rule_id"] == "RULE-CHAT" and "帮您" in r["reply"]["content"]
+    assert r["intent"] is None  # 不污染会话意图
+
+
+def test_闲聊快路径_拼音碎片():
+    """缺陷 1 修复回归：拼音输入（hao）是纯字母碎片 → RULE-CHAT。"""
+    r = layer.process("s-test-28", "hao")
+    assert r["rule_id"] == "RULE-CHAT"
+
+
+def test_全局追问_多订单候选询问():
+    """用户补充 3：消息无单号且候选（档案未完成事项）多条 → 主动询问哪一笔。"""
+    from app.memory.profile_store import ProfileStore
+
+    store = ProfileStore()
+    store.update("u1001", "pending_items", [
+        "订单 202610080007 退货申请等待商家审核",
+        "订单 202610180004 换货处理中",
+    ])
+    r = layer.process("s-test-26", "退款多久能到账", user_id="u1001")
+    assert "哪一笔" in r["reply"]["content"]
+    assert "202610080007" in r["reply"]["content"] and "202610180004" in r["reply"]["content"]
+    # 还原种子档案（pending_items 是 merge 策略，需删除重建）
+    store.delete("u1001")
+    ProfileStore()  # 重建触发 seed
+
+
 def test_状态机_寄回时限追问():
-    layer._sessions.set("s-test-14", {"intent": "退换货申请", "slots": {}})
+    """全局时效追问（review 类前置条件）：订单有进行中退货申请 → 答 7 天寄回时限。"""
+    layer._sessions.set("s-test-14", {"intent": "退换货申请", "slots": {"order_id": "202610080007"}})
     r = layer.process("s-test-14", "怎么寄回")
     assert r["rule_id"] == "SM-003" and "7 天" in r["reply"]["content"]
     layer._sessions.clear("s-test-14")
 
 
 def test_状态机_退款到账追问():
-    layer._sessions.set("s-test-15", {"intent": "退换货申请", "slots": {}})
+    layer._sessions.set("s-test-15", {"intent": "退换货申请", "slots": {"order_id": "202610080007"}})
     r = layer.process("s-test-15", "退款什么时候到账")
     assert r["rule_id"] == "SM-004" and "1-3 个工作日" in r["reply"]["content"]
     layer._sessions.clear("s-test-15")

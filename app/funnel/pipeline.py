@@ -17,11 +17,13 @@ import re
 import time
 
 from app.config import settings
+from app.core.llm_client import llm  # RAG 中置信片段生成用（分层生成，决策 4）
 from app.funnel.context_layer import ContextLayer
 from app.funnel.rule_layer import RuleLayer
 from app.funnel.tool_layer import HANDOFF_REPLY, ToolLayer, build_reply
 from app.memory.manager import MemoryManager
 from app.memory.session_state import SessionState
+from app.rag.retriever import Retriever
 from app.tools.executors import apply_return, create_ticket, query_logistics, query_order, query_warranty
 
 # 会话历史保留条数（约 3 轮对话，与工具层 system 上下文一致）
@@ -57,6 +59,15 @@ def _normalize_text(text: str) -> str:
     return _STRIP_RE.sub("", text)
 
 
+# RAG 分层生成阈值（决策 4）：
+# - ≥ 0.7：直接返回片段（零 LLM，附来源标注）
+# - 0.6 ~ 0.7：LLM 基于片段生成（防幻觉约束）
+# - < 0.6：视为噪声放行给工具层（实测踩坑：歧义句/情绪句与政策文档的
+#   弱相似命中会截胡工具层的澄清路径——拦截门槛需高于检索过滤阈值）
+RAG_DIRECT_THRESHOLD = 0.7
+RAG_INTERCEPT_THRESHOLD = 0.6
+
+
 class FunnelPipeline:
     """三层漏斗串联入口：/api/chat 与 CLI 调试都走这里。"""
 
@@ -68,6 +79,8 @@ class FunnelPipeline:
         self._tool = ToolLayer()
         # 四层记忆统一入口（L2 档案 / L3 摘要 / L4 语义案例），CLI 结束会话时调用 summarize
         self.memory = MemoryManager()
+        # RAG 兜底检索（技术选型第 4 节：规则优先、RAG 兜底）
+        self._rag = Retriever()
 
     def process(self, session_id: str, text: str, user_id: str | None = None) -> dict:
         """处理一条用户消息，返回 {reply, trace, intent}。"""
@@ -120,27 +133,34 @@ class FunnelPipeline:
             trace["rule"] = self._trace_entry(result, 0.0)
             return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
-        # ---- 1. C-1 规则层（含多轮状态机）----
+        # ---- 1. C-1 规则层（全局时效追问 + 关键词 + 槽位填充）----
         t0 = time.perf_counter()
-        result = self._rule.process(session_id, cleaned)
+        result = self._rule.process(session_id, cleaned, user_id=user_id)
         trace["rule"] = self._trace_entry(result, time.perf_counter() - t0)
         if result["matched"]:
             result = self._escalation_check(state, result, user_id)
-            # 升级转人工的结果自带 reply，不再被分派回复覆盖
             if "reply" not in result:
                 result["reply"] = self._dispatch_reply(result, text, state)
-            return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
+            if result["reply"] is not None:
+                return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
+            # dispatch 返回 None：确定性路径答不了（如无品类词的参数咨询）→
+            # 跳过上下文层，直接进 RAG 兜底检索
+        else:
+            # ---- 2. C-2 上下文层（语义向量匹配）----
+            t0 = time.perf_counter()
+            result = self._context.process(session_id, cleaned)
+            trace["context"] = self._trace_entry(result, time.perf_counter() - t0)
+            if result["matched"]:
+                result = self._escalation_check(state, result, user_id)
+                if "reply" not in result:
+                    result["reply"] = self._dispatch_reply(result, text, state)
+                if result["reply"] is not None:
+                    return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
-        # ---- 2. C-2 上下文层（语义向量匹配）----
-        t0 = time.perf_counter()
-        result = self._context.process(session_id, cleaned)
-        trace["context"] = self._trace_entry(result, time.perf_counter() - t0)
-        if result["matched"]:
-            result = self._escalation_check(state, result, user_id)
-            # 升级转人工的结果自带 reply，不再被分派回复覆盖
-            if "reply" not in result:
-                result["reply"] = self._dispatch_reply(result, text, state)
-            return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
+        # ---- 2.5 RAG 兜底检索（规则优先、RAG 兜底：在付 LLM 费用之前先做本地检索）----
+        final = self._rag_step(session_id, state, text, cleaned, trace, user_id, memory["pending_note"])
+        if final is not None:
+            return final
 
         # ---- 3. C-3 工具层（LLM + Function Calling，用原文保证信息无损）----
         t0 = time.perf_counter()
@@ -168,7 +188,7 @@ class FunnelPipeline:
                         "actions": [],
                     },
                 }
-        trace["tool"] = self._trace_entry(result, elapsed)
+        # trace 在下方 streak 处理结束后统一记录（见 3.5 之后注释）
 
         # ---- 4. 兜底：连续澄清达标 → 转人工（PRD 4.5 条件 1）----
         # 规则/上下文均未命中、LLM 只能澄清追问时计数；任何一层成功命中即清零
@@ -190,6 +210,10 @@ class FunnelPipeline:
                 state["low_conf_streak"] = 0
             else:
                 state["low_conf_streak"] = streak
+
+        # trace 记录最终结果（缺陷 3 修复）：streak/门槛全部处理完再记录，
+        # 保证轨迹面板展示的依据与实际回复一致（此前转人工轮次显示 TOOL-CLARIFY）
+        trace["tool"] = self._trace_entry(result, elapsed)
 
         return self._finalize(session_id, state, text, result, trace, user_id, memory["pending_note"])
 
@@ -306,23 +330,101 @@ class FunnelPipeline:
             return {"type": "text", "content": "非常抱歉给您带来不好的体验。请补充问题描述（可上传照片），我来为您登记。", "actions": []}
 
         if intent == "商品参数咨询":
-            # 品类词快查表命中 → 直接查保修政策表（WAR-*）；未命中 → 引导选择品类
+            # 品类词快查表命中 → 直接查保修政策表（WAR-*）；
+            # 未命中 → 返回 None：交给 RAG 检索政策文档（配件细则等规则表外的知识）
             for category, words in CATEGORY_KEYWORDS:
                 if any(w in text for w in words):
                     data = query_warranty(category)
                     if "error" not in data:
                         return build_reply("query_warranty", data)
-            return {"type": "text", "content": "请问您想了解哪个品类的参数或保修政策？（如：电子产品 / 大家电 / 个护电器 / 服装鞋帽）", "actions": []}
+            return None
 
         return {"type": "text", "content": "已收到您的问题，正在为您处理。", "actions": []}
 
-    def _handoff_with_ticket(self, user_id: str | None, reason: str, description: str) -> dict:
-        """统一转人工执行器（问题 3 修复）：用户明确要求转人工即执行，
-        不再重复抱歉话术——直接创建工单 + 输出转接进度。"""
+    def _rag_step(self, session_id, state, text, cleaned, trace, user_id, pending_note):
+        """RAG 兜底检索一步：命中 → 分层生成并返回最终结果；未命中/生成失败 → None。
+
+        决策 4 分层生成：相似度 ≥ 0.7 直接返回片段（零 LLM + 来源标注）；
+        0.5~0.7 走 LLM 基于片段生成（防幻觉约束）；未命中 → 交工具层兜底。
+        """
+        t0 = time.perf_counter()
+        hits = self._rag.retrieve(cleaned)
+        elapsed = time.perf_counter() - t0
+
+        if not hits:
+            trace["rag"] = self._trace_entry({"matched": False, "layer": "rag"}, elapsed)
+            return None
+
+        top_sim = hits[0]["similarity"]
+        # 拦截门槛：弱命中（0.5~0.6）是噪声——歧义句/情绪句与政策文档的
+        # 表面相似不该截胡工具层的澄清路径
+        if top_sim < RAG_INTERCEPT_THRESHOLD:
+            trace["rag"] = self._trace_entry({"matched": False, "layer": "rag"}, elapsed)
+            return None
+        if top_sim >= RAG_DIRECT_THRESHOLD:
+            result = {
+                "matched": True, "layer": "rag", "intent": "商品参数咨询",
+                "confidence": top_sim, "rule_id": f"RAG-{hits[0]['chunk_id']}",
+                "slots": {}, "next_action": "检索直返",
+                "reply": self._rag_direct_reply(hits),
+            }
+            trace["rag"] = self._trace_entry(result, elapsed)
+            return self._finalize(session_id, state, text, result, trace, user_id, pending_note)
+
+        reply = self._rag_llm_reply(text, hits)
+        if reply is not None:
+            result = {
+                "matched": True, "layer": "rag", "intent": "商品参数咨询",
+                "confidence": top_sim, "rule_id": "RAG-LLM",
+                "slots": {}, "next_action": "检索生成",
+                "reply": reply,
+            }
+            trace["rag"] = self._trace_entry(result, elapsed)
+            return self._finalize(session_id, state, text, result, trace, user_id, pending_note)
+
+        # LLM 生成失败 → 不硬答，交工具层兜底
+        trace["rag"] = self._trace_entry({"matched": False, "layer": "rag"}, elapsed)
+        return None
+
+    def _rag_direct_reply(self, hits: list[dict]) -> dict:
+        """高置信检索直返（决策 4）：直接给原文片段 + 来源标注，零 LLM。"""
+        lines = ["根据平台售后政策："]
+        for h in hits[:2]:
+            lines.append(f"【{h['doc']} · {h['heading']}】\n{h['content']}")
+        return {"type": "policy", "content": "\n".join(lines), "actions": []}
+
+    def _rag_llm_reply(self, text: str, hits: list[dict]) -> dict | None:
+        """中置信检索生成（决策 4）：LLM 基于片段组织回答，防幻觉约束。
+
+        约束：只根据给定政策内容回答，无法回答时明说——标准 RAG 姿态。
+        生成失败返回 None（交工具层兜底，不硬答）。
+        """
+        context = "\n".join(f"【{h['doc']} · {h['heading']}】{h['content']}" for h in hits[:3])
+        prompt = (
+            "你是售后客服。请仅根据以下政策内容回答用户问题；"
+            "若内容无法回答，请直说'这个问题我需要转人工客服为您确认'。\n\n"
+            f"政策内容：\n{context}\n\n用户问题：{text}"
+        )
+        try:
+            answer = llm.chat([{"role": "user", "content": prompt}], temperature=0.2)
+            if not answer.strip():
+                return None
+            return {"type": "text", "content": answer.strip(), "actions": []}
+        except Exception:
+            return None
+
+    def _handoff_with_ticket(self, user_id: str | None, reason: str, description: str, existing_ticket_id: str | None = None) -> dict:
+        """统一转人工执行器（问题 3 修复 + 幂等）：用户明确要求转人工即执行，
+        不再重复抱歉话术——直接创建工单 + 输出转接进度。
+
+        幂等（缺陷 2 修复）：同会话已建过工单则复用（existing_ticket_id），
+        不重复创建——用户实测"连续两次转人工建了两张单"。
+        """
         content = "已为您转接人工客服，预计等待 1 分钟。"
-        ticket_id = None
-        if user_id:
+        ticket_id = existing_ticket_id
+        if ticket_id is None and user_id:
             ticket_id = create_ticket(user_id, "其他", description, "")["ticket_id"]
+        if ticket_id:
             content += f"\n【工单 {ticket_id} 已创建，已收集的信息将同步给人工客服，无需重复描述。】"
         return {
             "matched": True,
@@ -356,7 +458,14 @@ class FunnelPipeline:
         """
         if (result.get("reply") or {}).get("type") == "handoff" and not result.get("escalated"):
             reason = (result.get("trace") or {}).get("handoff_reason", "用户要求转人工")
-            result = self._handoff_with_ticket(user_id, reason, f"用户消息：{text}")
+            # 转人工幂等（缺陷 2 修复）：同会话复用已有工单号，不重复创建
+            result = self._handoff_with_ticket(
+                user_id, reason, f"用户消息：{text}",
+                existing_ticket_id=state.get("handoff_ticket_id"),
+            )
+        # 记录工单号到会话状态（投诉升级路径的工单同样记录，保证后续复用）
+        if result.get("ticket_id"):
+            state["handoff_ticket_id"] = result["ticket_id"]
 
         if pending_note and result.get("reply"):
             # 浅拷贝避免改动共享的 HANDOFF_REPLY 等常量对象
@@ -374,8 +483,9 @@ class FunnelPipeline:
             state["intent"] = result["intent"]
         # 槽位合并：规则层提取的订单号等与已有槽位并集
         state["slots"].update(result.get("slots") or {})
-        # 非澄清路径命中 → streak 清零（澄清/纯符号追问的累加已在 process 中处理）
-        if result.get("rule_id") not in ("TOOL-CLARIFY", "RULE-EMPTY"):
+        # 非澄清路径命中 → streak 清零（澄清/纯符号追问的累加已在 process 中处理；
+        # 闲聊 RULE-CHAT 是正常对话，不计也不清零——保持现状）
+        if result.get("rule_id") not in ("TOOL-CLARIFY", "RULE-EMPTY", "RULE-CHAT"):
             state["low_conf_streak"] = 0
         # 历史追加：用户消息 + 助手回复，裁剪到 HISTORY_LIMIT
         reply_text = result["reply"]["content"]

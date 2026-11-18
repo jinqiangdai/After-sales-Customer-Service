@@ -15,7 +15,7 @@ def pl():
     p = FunnelPipeline()
     yield p
     # 清理本测试产生的会话状态
-    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17", "p-t18", "p-t19", "p-t20", "p-t21", "p-t22", "p-t23"]:
+    for sid in ["p-t1", "p-t2", "p-t3", "p-t4", "p-t5", "p-t6", "p-t7", "p-t8", "p-t9", "p-t10", "p-t11", "p-t12", "p-t13", "p-t14", "p-t15", "p-t16", "p-t17", "p-t18", "p-t19", "p-t20", "p-t21", "p-t22", "p-t23", "p-t24", "p-t25", "p-t26"]:
         p._sessions.clear(sid)
 
 
@@ -83,6 +83,8 @@ def test_连续澄清转人工(monkeypatch, pl):
     assert r1["trace"]["state"]["streak"] == 1 and r1["reply"]["type"] == "text"
     r2 = pl.process("p-t7", "感觉不太对劲")
     assert r2["reply"]["type"] == "handoff" and r2["intent"] == "转人工"
+    # 缺陷 3 修复回归：trace 记录最终结果——转人工轮次的依据应为 TOOL-HANDOFF
+    assert r2["trace"]["tool"]["rule_id"] == "TOOL-HANDOFF"
 
 
 def test_工具层路径_mock(monkeypatch, pl):
@@ -151,11 +153,48 @@ def test_转人工即执行(pl):
     assert "抱歉" not in r["reply"]["content"]
 
 
-def test_查询保修政策不再判查物流(pl):
-    """共现冲突回归（用户实测发现）：查询+保修政策 → 参数咨询引导，不再要订单号查物流。"""
+def test_查询保修政策不再判查物流(monkeypatch, pl):
+    """共现冲突回归（用户实测发现）+ RAG 兜底：查询+保修政策 → 参数咨询，
+    规则层确定性答不了 → 走 RAG 检索（mock LLM 生成），不再索要订单号查物流。
+
+    断言的是"不再出现索要订单号的话术"——政策片段本身合法提到"订单号"
+    （如报修方式）不属于缺陷。
+    """
+    monkeypatch.setattr(tool_layer.llm, "chat", lambda *a, **k: "根据平台政策，各品类整机保修期一般为 12 个月。")
+    monkeypatch.setattr(tool_layer.llm, "chat_tools", lambda *a, **k: {"content": "请问您想了解哪个品类的保修政策？", "tool_calls": []})
     r = pl.process("p-t17", "我要查询一下保修政策")
     assert r["trace"]["rule"]["rule_id"] == "INT-005"
-    assert "订单号" not in r["reply"]["content"]
+    assert "请提供您的订单号" not in r["reply"]["content"]
+    assert "保修" in r["reply"]["content"]
+
+
+def test_RAG_参数咨询细节检索(monkeypatch, pl):
+    """RAG 兜底回归：无品类词的参数咨询（配件细则）→ 规则答不了 → RAG 命中生成。"""
+    monkeypatch.setattr(tool_layer.llm, "chat", lambda *a, **k: "随机附赠配件随主机保修，单独购买配件保修 3 个月。")
+    r = pl.process("p-t24", "配件保修多久")
+    assert r["trace"]["rule"]["rule_id"] == "INT-005"
+    assert r["trace"].get("rag", {}).get("matched") is True
+    assert "保修" in r["reply"]["content"]
+
+
+def test_闲聊不触发转人工(pl):
+    """缺陷 1 修复回归：连续确认/寒暄不触发自动转人工（用户实测"好的→好→好"被转人工）。"""
+    r1 = pl.process("p-t25", "好的")
+    r2 = pl.process("p-t25", "好")
+    assert r1["trace"]["rule"]["rule_id"] == "RULE-CHAT"
+    assert r2["trace"]["rule"]["rule_id"] == "RULE-CHAT"
+    assert r1["reply"]["type"] != "handoff" and r2["reply"]["type"] != "handoff"
+
+
+def test_转人工幂等_复用同一工单(pl):
+    """缺陷 2 修复回归：同会话两次转人工 → 复用同一工单号，不重复创建。"""
+    import re as _re
+
+    r1 = pl.process("p-t26", "我要转人工", user_id="u1002")
+    t1 = _re.search(r"WO-\d{8}-\d{3}", r1["reply"]["content"]).group(0)
+    r2 = pl.process("p-t26", "我要转人工", user_id="u1002")
+    t2 = _re.search(r"WO-\d{8}-\d{3}", r2["reply"]["content"]).group(0)
+    assert t1 == t2
 
 
 def test_首轮注入记忆开场提醒(pl):
