@@ -46,6 +46,8 @@ createApp({
     document.documentElement.setAttribute("data-theme", this.theme);  // 初始主题
     await this.loadUsers();
     await this.loadProfile();  // 进入页面恢复主题（记忆活演示）
+    // 刷新恢复的对话直接定位到底部
+    this.$nextTick(() => this.scrollToBottom());
   },
 
   methods: {
@@ -101,6 +103,8 @@ createApp({
       this.sending = true;
       this.messages.push({ role: "user", text });
       this.draft = "";
+      // 发送后立即滚动：自己的消息与"正在思考"气泡立即可见（用户实测建议）
+      this.$nextTick(() => this.scrollToBottom());
       try {
         const res = await fetch("/api/chat", {
           method: "POST",
@@ -112,6 +116,8 @@ createApp({
           }),
         });
         const data = await res.json();
+        // 可选项（暂不做）：伪流式——回复到达后打字机式分段渲染 + 平滑滚动跟随，
+        // 零后端改动；真 SSE 流式成本高且规则层毫秒级返回无收益。
         this.messages.push({ role: "assistant", reply: data.reply, trace: this.findHitLayer(data.trace) });
         this.traces.unshift({ question: text, layers: data.trace });
         this.persist();
@@ -122,9 +128,29 @@ createApp({
       this.$nextTick(() => {
         // 光标回到输入框（用户实测：发送后需要再点击一次才能继续输入）
         this.$refs.inputBox.focus();
-        const box = this.$refs.msgBox;
-        box.scrollTop = box.scrollHeight;
+        // 回复完成条件滚动：仅当用户仍在底部附近才滚（往上翻历史时不打扰）
+        this.scrollToBottomIfNear();
       });
+    },
+
+    scrollToBottom(smooth = false) {
+      const box = this.$refs.msgBox;
+      if (!box) return;
+      if (smooth) {
+        box.scrollTo({ top: box.scrollHeight, behavior: "smooth" });
+      } else {
+        box.scrollTop = box.scrollHeight;
+      }
+    },
+
+    isNearBottom(threshold = 80) {
+      const box = this.$refs.msgBox;
+      if (!box) return true;
+      return box.scrollHeight - box.scrollTop - box.clientHeight < threshold;
+    },
+
+    scrollToBottomIfNear() {
+      if (this.isNearBottom()) this.scrollToBottom(true);
     },
 
     findHitLayer(trace) {
