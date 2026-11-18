@@ -9,7 +9,7 @@
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-<div id="app" :data-theme="theme">
+<div id="app">
   <header>
     <div class="brand">🛒 电商售后智能客服</div>
     <div class="controls">
@@ -51,7 +51,8 @@
         <div v-if="sending" class="row assistant"><div class="bubble assistant-bubble">正在思考…</div></div>
       </div>
       <form class="input" @submit.prevent="send">
-        <input v-model="draft" placeholder="请输入您的问题，如：订单 202610200002 到哪了" :disabled="sending">
+        <!-- 发送中不禁用输入框（仅禁用按钮）：用户可边等回复边组织下一个问题 -->
+        <input ref="inputBox" v-model="draft" placeholder="请输入您的问题，如：订单 202610200002 到哪了">
         <button :disabled="sending || !draft.trim()">发送</button>
       </form>
     </section>

@@ -1,29 +1,49 @@
 /* 电商售后智能客服前端逻辑（Vue3 CDN，免构建）。
 
-功能：聊天收发 / 结构化卡片渲染 / 主题切换（存 L2）/ 用户身份模拟器 /
-开发者调试模式（?debug=1：轨迹面板）。
+功能：聊天收发 / 结构化卡片渲染 / 主题切换（存 L2 + 绑 html）/ 用户身份模拟器 /
+开发者调试模式（?debug=1：轨迹面板）/ 刷新恢复对话（localStorage 快照 + 复用会话）。
 */
 const { createApp } = Vue;
 
 // 种子档案里的中文主题值 → 主题 key 映射（L2 种子是"深色/浅色/默认"）
 const THEME_MAP = { 深色: "dark", 浅色: "light", 默认: "light", dark: "dark", light: "light", mall: "mall" };
 
+// localStorage 快照键：刷新后恢复消息显示并沿用 sessionId（后端 L1 多轮状态也续上）
+const STORE_KEY = "aftersales_chat_v1";
+
+function loadStore() {
+  try {
+    return JSON.parse(localStorage.getItem(STORE_KEY)) || {};
+  } catch (e) {
+    return {};
+  }
+}
+
 createApp({
   data() {
+    const store = loadStore();
     return {
-      debug: new URLSearchParams(location.search).has("debug"),  // 调试模式入口（决策 2）
+      debug: new URLSearchParams(location.search).has("debug"),  // 调试模式入口
       theme: "light",
       users: [],
       currentUser: "u1001",
-      sessionId: "web-" + Date.now(),
-      messages: [],
-      traces: [],
+      sessionId: store.sessionId || "web-" + Date.now(),
+      messages: store.messages || [],
+      traces: store.traces || [],
       draft: "",
       sending: false,
     };
   },
 
+  watch: {
+    // 主题变量绑在 <html> 上（body 等所有元素统一继承，用户实测修复）
+    theme(v) {
+      document.documentElement.setAttribute("data-theme", v);
+    },
+  },
+
   async mounted() {
+    document.documentElement.setAttribute("data-theme", this.theme);  // 初始主题
     await this.loadUsers();
     await this.loadProfile();  // 进入页面恢复主题（记忆活演示）
   },
@@ -38,6 +58,14 @@ createApp({
       return labels[type] || "";
     },
 
+    persist() {
+      // 快照：sessionId + 消息 + 轨迹（刷新恢复，对话不丢）
+      localStorage.setItem(
+        STORE_KEY,
+        JSON.stringify({ sessionId: this.sessionId, messages: this.messages, traces: this.traces })
+      );
+    },
+
     async loadUsers() {
       const res = await fetch("/api/users");
       this.users = await res.json();
@@ -50,10 +78,11 @@ createApp({
     },
 
     onUserChange() {
-      // 切换模拟用户：重置会话（多轮状态按 session 隔离）
+      // 切换模拟用户：重置会话（多轮状态按 session 隔离），清空快照
       this.sessionId = "web-" + Date.now();
       this.messages = [];
       this.traces = [];
+      this.persist();
       this.loadProfile();
     },
 
@@ -85,11 +114,14 @@ createApp({
         const data = await res.json();
         this.messages.push({ role: "assistant", reply: data.reply, trace: this.findHitLayer(data.trace) });
         this.traces.unshift({ question: text, layers: data.trace });
+        this.persist();
       } catch (e) {
         this.messages.push({ role: "assistant", reply: { type: "text", content: "网络错误，请稍后重试。", actions: [] }, trace: null });
       }
       this.sending = false;
       this.$nextTick(() => {
+        // 光标回到输入框（用户实测：发送后需要再点击一次才能继续输入）
+        this.$refs.inputBox.focus();
         const box = this.$refs.msgBox;
         box.scrollTop = box.scrollHeight;
       });
