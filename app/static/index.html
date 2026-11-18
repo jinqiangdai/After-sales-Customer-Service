@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>电商售后智能客服</title>
+  <!-- Vue 3 CDN 引入（技术选型轴 F：免构建） -->
+  <script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div id="app" :data-theme="theme">
+  <header>
+    <div class="brand">🛒 电商售后智能客服</div>
+    <div class="controls">
+      <!-- 用户身份模拟器：切换后重置会话，演示"同一问题不同用户不同回答" -->
+      <select v-model="currentUser" @change="onUserChange">
+        <option v-for="u in users" :key="u.user_id" :value="u.user_id">{{ u.name }}（{{ u.member_level }}）</option>
+      </select>
+      <!-- 主题自选：切换即写入 L2 档案，下次进入自动恢复（记忆活演示） -->
+      <select v-model="theme" @change="onThemeChange">
+        <option value="light">浅色简约</option>
+        <option value="dark">深色</option>
+        <option value="mall">电商平台风</option>
+      </select>
+    </div>
+  </header>
+
+  <main>
+    <section class="chat">
+      <div class="messages" ref="msgBox">
+        <div v-for="(m, i) in messages" :key="i" class="row" :class="m.role">
+          <div class="avatar">{{ m.role === 'user' ? '我' : '客' }}</div>
+          <div class="bubble-wrap">
+            <!-- 决策轨迹迷你条（仅调试模式显示，PRD 8 可追溯的可视化） -->
+            <div v-if="debug && m.trace" class="trace-mini">
+              层={{ m.trace.layer }} · 依据={{ m.trace.rule_id }} · 置信={{ m.trace.confidence }} · 耗时={{ m.trace.cost_ms }}ms
+            </div>
+            <!-- 用户消息：纯文本 -->
+            <div v-if="m.role === 'user'" class="bubble user-bubble">{{ m.text }}</div>
+            <!-- 客服消息：按 reply.type 分支渲染结构化卡片 -->
+            <div v-else class="bubble assistant-bubble" :class="'card-' + (m.reply ? m.reply.type : 'text')">
+              <div class="card-title" v-if="m.reply && m.reply.type !== 'text'">{{ typeLabel(m.reply.type) }}</div>
+              <div class="card-content">{{ m.reply ? m.reply.content : '' }}</div>
+              <div class="card-actions" v-if="m.reply && m.reply.actions && m.reply.actions.length">
+                <button v-for="(a, j) in m.reply.actions" :key="j" class="action-btn">{{ a.label }}</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div v-if="sending" class="row assistant"><div class="bubble assistant-bubble">正在思考…</div></div>
+      </div>
+      <form class="input" @submit.prevent="send">
+        <input v-model="draft" placeholder="请输入您的问题，如：订单 202610200002 到哪了" :disabled="sending">
+        <button :disabled="sending || !draft.trim()">发送</button>
+      </form>
+    </section>
+
+    <!-- 开发者调试面板（?debug=1 开启，默认对终端用户隐藏） -->
+    <aside class="panel" v-if="debug">
+      <h3>🧪 决策轨迹</h3>
+      <div v-for="(t, i) in traces" :key="i" class="trace-item">
+        <div class="trace-q">Q: {{ t.question }}</div>
+        <div v-for="(layer, name) in t.layers" :key="name" class="trace-layer">
+          <b>{{ name }}</b>: matched={{ layer.matched }} intent={{ layer.intent }} rule={{ layer.rule_id }}
+          conf={{ layer.confidence }} cost={{ layer.cost_ms }}ms
+        </div>
+      </div>
+      <p v-if="!traces.length" class="hint">发送消息后，这里会展示每层漏斗的处理轨迹。</p>
+    </aside>
+  </main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>
