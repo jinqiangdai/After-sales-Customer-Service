@@ -2,7 +2,7 @@
 
 用法：.venv/Scripts/python.exe scripts/smoke_tool_layer.py
 说明：消耗少量 API 费用，需要 .env 已配置 LLM_API_KEY 且网络可达。
-面试演示前跑一遍，作为"真实链路体检"。
+演示前跑一遍，作为"真实链路体检"。
 """
 import sys
 from pathlib import Path

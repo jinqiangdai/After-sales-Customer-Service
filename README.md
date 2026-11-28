@@ -1,19 +1,17 @@
 # 电商售后智能客服
 
-聚焦售后场景的智能客服系统（面试演示项目）。
+聚焦售后场景的智能客服系统。
 
 ## 文档索引
 
-- 协作规则与产品需求（PRD）：[agent.md](agent.md)（项目宪法，工作前必读）
+- 产品需求文档（PRD）：[docs/PRD.md](docs/PRD.md)
 - 技术选型记录：[docs/技术选型.md](docs/技术选型.md)
-- 开发决策日志：[docs/开发决策日志.md](docs/开发决策日志.md)（面试回顾用）
+- 开发决策日志：[docs/开发决策日志.md](docs/开发决策日志.md)
 
 ## 项目结构
 
 ```
 电商售后智能客服/
-├── agent.md                # 项目宪法：协作规则 R1~R7 + PRD
-├── CLAUDE.md               # 会话入口，指向 agent.md
 ├── requirements.txt        # 依赖清单（后续模块依赖已注释待启用）
 ├── .env.example            # 配置模板（.env 含密钥，git 忽略）
 ├── app/                    # 后端代码包，目录结构与五大能力一一对应
@@ -33,10 +31,10 @@
 │   ├── history_cases.json  # 历史案例（L4 种子）
 │   ├── rules/              # 规则表：意图分派 + 退换货/运费险/保修政策（改配置不改代码）
 │   └── docs/               # 11 篇政策文档（RAG 检索输入）
-├── docs/                   # 项目文档：技术选型记录 + 开发决策日志
+├── docs/                   # 项目文档：PRD + 技术选型记录 + 开发决策日志
 ├── tests/                  # pytest 测试（规则层 11 用例）
 ├── scripts/                # 辅助脚本（Redis 中文回环测试）
-└── .claude/skills/archive/ # 存档 skill（决策后快照流程，R6）
+└── .claude/skills/archive/ # 存档流程（开发过程快照与回溯）
 ```
 
 ## 启动

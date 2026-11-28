@@ -2,7 +2,7 @@
 
 用法：.venv/Scripts/python.exe scripts/smoke_pipeline.py
 说明：前几轮走规则层（零 LLM 成本），仅模糊问题会调 DeepSeek（少量费用）。
-面试演示前跑一遍，确认整条链路可用。
+演示前跑一遍，确认整条链路可用。
 """
 import sys
 from pathlib import Path
